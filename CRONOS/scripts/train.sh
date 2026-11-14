@@ -147,6 +147,8 @@ esac
 # ENV_ID overrides the env (default unchanged). StackCubeBridge-v1 reads the
 # YAML group's obj / recep as cube colours (envs/stack_cube.py).
 ENV_ID="${ENV_ID:-PickPlaceNxM-v1}"
+# EVAL_INTERVAL overrides each mode's --eval-interval (in episodes; default
+# unchanged). E.g. T80 with 64 envs: 32 episodes = 163,840 steps per eval.
 ENV_ARGS="--env-id $ENV_ID $VLA_ARGS"
 
 # --- Horizon tag ---
@@ -461,14 +463,14 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 80 --task-len 80 --ppo-update-len 80 \
         --max-episodes 128 --max-reset $MAX_RESET \
-        --eval-interval 4 --vla-checkpoint-interval 32
+        --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 32
     ;;
   t80b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 80 --task-len 80 --ppo-update-len 80 \
         --max-episodes 128 --max-reset $MAX_RESET \
-        --eval-interval 4 --vla-checkpoint-interval 32 \
+        --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 32 \
         --vla-load-path "$CKPT"
     ;;
   t80c)
@@ -476,7 +478,7 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 80 --task-len 80 --ppo-update-len 80 \
         --max-episodes 320 --max-reset $MAX_RESET \
-        --eval-interval 4 --vla-checkpoint-interval 32 \
+        --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 32 \
         --vla-load-path "$CKPT"
     ;;
 
@@ -485,14 +487,14 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 320 --task-len 80 --ppo-update-len 160 \
         --max-episodes 32 --max-reset $MAX_RESET \
-        --eval-interval 4 --vla-checkpoint-interval 8
+        --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 8
     ;;
   t320b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 320 --task-len 80 --ppo-update-len 160 \
         --max-episodes 32 --max-reset $MAX_RESET \
-        --eval-interval 4 --vla-checkpoint-interval 8 \
+        --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 8 \
         --vla-load-path "$CKPT"
     ;;
   t320c)
@@ -500,7 +502,7 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 320 --task-len 80 --ppo-update-len 160 \
         --max-episodes 80 --max-reset $MAX_RESET \
-        --eval-interval 4 --vla-checkpoint-interval 8 \
+        --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 8 \
         --vla-load-path "$CKPT"
     ;;
 
@@ -509,14 +511,14 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 1280 --task-len 80 --ppo-update-len 160 \
         --max-episodes 8 --max-reset $MAX_RESET \
-        --eval-interval 1 --vla-checkpoint-interval 2
+        --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 2
     ;;
   t1280b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 1280 --task-len 80 --ppo-update-len 160 \
         --max-episodes 8 --max-reset $MAX_RESET \
-        --eval-interval 1 --vla-checkpoint-interval 2 \
+        --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 2 \
         --vla-load-path "$CKPT"
     ;;
   t1280c)
@@ -524,7 +526,7 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 1280 --task-len 80 --ppo-update-len 160 \
         --max-episodes 20 --max-reset $MAX_RESET \
-        --eval-interval 1 --vla-checkpoint-interval 2 \
+        --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 2 \
         --vla-load-path "$CKPT"
     ;;
 
@@ -533,14 +535,14 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 2560 --task-len 80 --ppo-update-len 160 \
         --max-episodes 4 --max-reset $MAX_RESET \
-        --eval-interval 1 --vla-checkpoint-interval 1
+        --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 1
     ;;
   t2560b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 2560 --task-len 80 --ppo-update-len 160 \
         --max-episodes 4 --max-reset $MAX_RESET \
-        --eval-interval 1 --vla-checkpoint-interval 1 \
+        --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 1 \
         --vla-load-path "$CKPT"
     ;;
   t2560c)
@@ -548,7 +550,7 @@ case $MODE in
     eval $COMMON \
         --segment-len 80 --episode-len 2560 --task-len 80 --ppo-update-len 160 \
         --max-episodes 10 --max-reset $MAX_RESET \
-        --eval-interval 1 --vla-checkpoint-interval 1 \
+        --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 1 \
         --vla-load-path "$CKPT"
     ;;
 esac
