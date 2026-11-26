@@ -1,0 +1,41 @@
+{
+  "_comment": [
+    "Q1 各 T 的 segment 起始位置分布（物件 / 容器），SpatialVLA",
+    "由 history/paper_plot_configs/Q1_SpVLA_early.json 轉成（2026-11-13 版），路徑改指 CRONOS_database/V2_exp"
+  ],
+  "name": "Q1_horizon_SpVLA_startpos",
+  "out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS/fig_final/Q1",
+  "smoothing_window": 5,
+  "actor_kind": "obj,recep",
+  "legend": {
+    "fontsize": 24
+  },
+  "axis": {
+    "label_fontsize": 24,
+    "tick_fontsize": 18
+  },
+  "groups": [
+    {
+      "label": "T=80",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T80/noEER/seed0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T80/noEER/seed1"
+      ]
+    },
+    {
+      "label": "T=320",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/noEER/seed0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/noEER/seed1"
+      ]
+    },
+    {
+      "label": "T=2560",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noEER/seed0/p0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noEER/seed1/p0"
+      ]
+    }
+  ],
+  "phase": "start"
+}

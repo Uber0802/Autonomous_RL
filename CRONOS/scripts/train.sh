@@ -60,9 +60,24 @@
 #   openvla    — OpenVLA-7B + bridge_orig unnorm key
 #   spatialvla — SpatialVLA-4B-224-SFT-Bridge + bridge_orig/1.0.0
 #
-# Resume: set CKPT to the previous segment's checkpoint dir:
+# Next segment: set CKPT to the previous segment's checkpoint dir:
 #   CKPT=.../glob/episode_0128 bash scripts/train.sh t80b 0 3
 #   CKPT=.../glob/episode_0032 bash scripts/train.sh t320b 0 3 LSR
+#
+# Optional environment variables (defaults leave every mode unchanged):
+#   ENV_ID=StackCubeBridge-v1  env (default PickPlaceNxM-v1); with StackCubeBridge-v1
+#                              the YAML `obj` / `recep` are cube colours and only
+#                              reset `normal` is supported (configs/stack_cube_1x1.yaml)
+#   EVAL_INTERVAL=N            training-time eval every N episodes (mode default: 4,
+#                              or 1 for T1280 / T2560)
+#   MAX_EPISODES=N             episodes to run, instead of the mode's count
+#   RESUME=<glob>/episode_XXXX continue an INTERRUPTED run of the same mode from that
+#                              checkpoint (counters and task-schedule cursor included);
+#                              set MAX_EPISODES to the episodes that remain
+#   RESUME_SCENE=1             with RESUME, reset `noep` only: also put every
+#                              object back where the interrupted run left it (from its
+#                              segment_pose.csv; RESUME_SCENE_POSE=<csv> overrides)
+#   tools/resume_watchdog.py relaunches stopped runs this way.
 #
 # Output directory: defaults to ./$RUN_TAG (created before launch, passed to
 # main.py as an ABSOLUTE --wandb-dir). Override with:
@@ -377,6 +392,29 @@ fi
 
 RUN_TAG="CRONOS-${VLA_TAG}-${CONFIG_NAME}-${HORIZON_TAG}-${RESET_TAG}${EER_TAG}${ALGO_TAG}${PTB_TAG}${RNG_TAG}-seed${SEED}"
 CKPT="${CKPT:-}"
+# RESUME=<glob>/episode_XXXX continues an interrupted run from that checkpoint
+# (`--resume-from`: weights, optimizers, episode / step / reset counters and
+# the task-schedule cursor). Use it with the SAME mode the run started with and
+# MAX_EPISODES = remaining episodes, e.g. a t320a run that died after
+# episode_0008: RESUME=.../episode_0008 MAX_EPISODES=24 ... t320a.
+# (CKPT is different: it starts the NEXT segment, b/c, from a checkpoint.)
+RESUME="${RESUME:-}"
+RESUME_ARGS=""
+if [ -n "$RESUME" ]; then
+  [ -d "$RESUME" ] || { echo "RESUME not found: $RESUME"; exit 1; }
+  RESUME_ARGS="--resume-from \"$RESUME\""
+fi
+# RESUME_SCENE=1 (reset=noep only): also put every object back where the
+# checkpoint's run left it (from <RESUME>/../segment_pose.csv) instead of the
+# fresh env.reset() a new process would do; that reset is then not counted.
+# RESUME_SCENE_POSE=<csv> overrides the pose file.
+if [ "${RESUME_SCENE:-0}" = "1" ]; then
+  [ -n "$RESUME" ] || { echo "RESUME_SCENE=1 needs RESUME=<glob>/episode_XXXX"; exit 1; }
+  RESUME_ARGS="$RESUME_ARGS --resume-scene"
+  if [ -n "${RESUME_SCENE_POSE:-}" ]; then
+    RESUME_ARGS="$RESUME_ARGS --resume-scene-pose \"$RESUME_SCENE_POSE\""
+  fi
+fi
 
 # --- Run output directory ---
 # Overridable with RUN_OUT_DIR=... (or the legacy WANDB_DIR=..., kept so existing
@@ -428,6 +466,10 @@ case $MODE in
   t2560a|t2560b) _max_ep=4 ;;
   t2560c)    _max_ep=10 ;;
 esac
+# MAX_EPISODES overrides the mode's episode count (default unchanged). The
+# reset budget below follows it; main.py adds that budget to the resets already
+# recorded in a resumed checkpoint.
+_max_ep="${MAX_EPISODES:-$_max_ep}"
 
 # Segments per episode = episode_len / segment_len (segment_len = 80 throughout).
 case $HORIZON_TAG in
@@ -455,21 +497,21 @@ _require_ckpt() {
   fi
 }
 
-COMMON="python main.py --name \"$RUN_TAG\" --seed $SEED $ENV_ARGS --config-path \"$CONFIG\" --num-eval-episode 4 $RESET_ARGS $EER_ARGS $ALGO_ARGS $PTB_ARGS $RNG_ARGS --record-video --wandb-dir \"$RUN_OUT_DIR\""
+COMMON="python main.py --name \"$RUN_TAG\" --seed $SEED $ENV_ARGS --config-path \"$CONFIG\" --num-eval-episode 4 $RESET_ARGS $EER_ARGS $ALGO_ARGS $PTB_ARGS $RNG_ARGS $RESUME_ARGS --record-video --wandb-dir \"$RUN_OUT_DIR\""
 
 case $MODE in
   # ── T80 ───────────────────────────────────────────────────────────────
   t80a)
     eval $COMMON \
         --segment-len 80 --episode-len 80 --task-len 80 --ppo-update-len 80 \
-        --max-episodes 128 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 32
     ;;
   t80b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 80 --task-len 80 --ppo-update-len 80 \
-        --max-episodes 128 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 32 \
         --vla-load-path "$CKPT"
     ;;
@@ -477,7 +519,7 @@ case $MODE in
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 80 --task-len 80 --ppo-update-len 80 \
-        --max-episodes 320 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 32 \
         --vla-load-path "$CKPT"
     ;;
@@ -486,14 +528,14 @@ case $MODE in
   t320a)
     eval $COMMON \
         --segment-len 80 --episode-len 320 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 32 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 8
     ;;
   t320b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 320 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 32 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 8 \
         --vla-load-path "$CKPT"
     ;;
@@ -501,7 +543,7 @@ case $MODE in
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 320 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 80 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-4} --vla-checkpoint-interval 8 \
         --vla-load-path "$CKPT"
     ;;
@@ -510,14 +552,14 @@ case $MODE in
   t1280a)
     eval $COMMON \
         --segment-len 80 --episode-len 1280 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 8 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 2
     ;;
   t1280b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 1280 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 8 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 2 \
         --vla-load-path "$CKPT"
     ;;
@@ -525,7 +567,7 @@ case $MODE in
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 1280 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 20 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 2 \
         --vla-load-path "$CKPT"
     ;;
@@ -534,14 +576,14 @@ case $MODE in
   t2560a)
     eval $COMMON \
         --segment-len 80 --episode-len 2560 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 4 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 1
     ;;
   t2560b)
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 2560 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 4 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 1 \
         --vla-load-path "$CKPT"
     ;;
@@ -549,7 +591,7 @@ case $MODE in
     _require_ckpt
     eval $COMMON \
         --segment-len 80 --episode-len 2560 --task-len 80 --ppo-update-len 160 \
-        --max-episodes 10 --max-reset $MAX_RESET \
+        --max-episodes $_max_ep --max-reset $MAX_RESET \
         --eval-interval ${EVAL_INTERVAL:-1} --vla-checkpoint-interval 1 \
         --vla-load-path "$CKPT"
     ;;

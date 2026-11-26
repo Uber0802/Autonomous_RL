@@ -1,0 +1,123 @@
+# CRONOS_Reb — StackCubeBridge-v1 (SpatialVLA, seed 0, reset normal, EER on)
+# Written 2026-11-16. Run every command from the CRONOS directory, in the same env as training:
+#
+#   cd /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS
+#   conda activate CE_SpVLA
+#
+# Replace <GPU> with an nvidia-smi index (train.sh / eval.sh set CUDA_DEVICE_ORDER=PCI_BUS_ID).
+# One run needs ~45 GB: a 48 GB Ada card is tight (the first T320 run hit OOM when another
+# process shared its GPU) — prefer the 96 GB Blackwell cards 2 / 3 / 5 / 7 when free.
+#
+# Do NOT edit scripts/train.sh while any run is in flight: bash reads the script as it runs,
+# and an edited file makes the running instance read garbage after main.py exits.
+
+
+########################################################################################
+# 1. Extend training 655,360 -> 1,310,720 steps (RESUME = the run's last checkpoint)
+#    T80 : 128 more episodes, eval + checkpoint every 32 episodes (163,840 steps)
+#    T320:  32 more episodes, eval + checkpoint every  8 episodes (163,840 steps)
+#    RESUME must exist when you launch: wait until the run has written that checkpoint
+#    ("Training complete: episode=128 / 32 ..." in its output).
+########################################################################################
+
+# [already launched 2026-11-15 22:02] green/yellow T80, from episode_0128
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80/wandb/run-20261114_104556-ulvrxeqy/glob/episode_0128 MAX_EPISODES=128 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=32 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80 bash scripts/train.sh t80a 0 4 normal configs/stack_cube_1x1.yaml spatialvla on
+
+# green/yellow T320, from episode_0032 of the RESUMED run (run-20261115_110137-tfmf3k9s)
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320/wandb/run-20261115_110137-tfmf3k9s/glob/episode_0032 MAX_EPISODES=32 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=8 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320 bash scripts/train.sh t320a 0 <GPU> normal configs/stack_cube_1x1.yaml spatialvla on
+
+# red/blue T80, from episode_0128
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80/wandb/run-20261114_145248-gqsan2or/glob/episode_0128 MAX_EPISODES=128 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=32 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80 bash scripts/train.sh t80a 0 <GPU> normal configs/stack_cube_1x1_red_blue.yaml spatialvla on
+
+# red/blue T320, from episode_0032
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320/wandb/run-20261114_145302-110mm1tv/glob/episode_0032 MAX_EPISODES=32 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=8 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320 bash scripts/train.sh t320a 0 <GPU> normal configs/stack_cube_1x1_red_blue.yaml spatialvla on
+
+
+########################################################################################
+# 2. Standalone single-task evaluation: in_domain, out_of_domain, stacked, close
+#
+#    in_domain      training grid, +-(0.075, 0.075) m
+#    out_of_domain  same grid stretched to +-(0.11, 0.15) m
+#    stacked        in-domain layout, then the task's TARGET cube placed on its SOURCE
+#                   (reverse stack): the policy must unstack first
+#    close          the two cubes 4.5 cm apart (centre to centre), 8 directions
+#
+#    Size per checkpoint (64 envs, single mode, 4 pose sets = rounds 0-3):
+#      envs 0-31 run "A on B", envs 32-63 run "B on A", one 80-step episode each, per reset
+#      1 round = 64 episodes on 32 distinct start poses (both tasks share the 32 poses)
+#      4 rounds x 4 domains = 16 resets = 1,024 episodes = 81,920 env steps
+#      => per (domain, task): 128 episodes on 128 distinct start poses
+#    Env and policy settings come from the checkpoint's run_config (StackCubeBridge-v1,
+#    SpatialVLA, temperature 0). Results: <RUN_OUT_DIR>/wandb/<run>/glob/eval_success.csv
+#    (one row per eval_kind x task), eval_per_trial.csv, eval_layouts.csv, eval_videos/.
+#    Resume an interrupted eval: same command + --eval-resume <that glob dir>.
+########################################################################################
+
+EVAL_FLAGS="--eval-mode single --eval-pose-sets 4 --eval-rounds 0-3 --eval-domains in_domain,out_of_domain,stacked,close"
+
+# --- 655,360 steps (end of the first half) ---
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/gy_T80_655K  bash scripts/eval.sh /mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80/wandb/run-20261114_104556-ulvrxeqy/glob/episode_0128 - <GPU> 4 $EVAL_FLAGS
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/gy_T320_655K bash scripts/eval.sh /mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320/wandb/run-20261115_110137-tfmf3k9s/glob/episode_0032 - <GPU> 4 $EVAL_FLAGS
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/rb_T80_655K  bash scripts/eval.sh /mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80/wandb/run-20261114_145248-gqsan2or/glob/episode_0128 - <GPU> 4 $EVAL_FLAGS
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/rb_T320_655K bash scripts/eval.sh /mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320/wandb/run-20261114_145302-110mm1tv/glob/episode_0032 - <GPU> 4 $EVAL_FLAGS
+
+# --- 1,310,720 steps (end of the extension) ---
+# The extension writes into a NEW run directory; the $(ls ...) picks the newest one that holds
+# the final checkpoint (episode_0256 for T80, episode_0064 for T320) when you run the line.
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/gy_T80_1310K  bash scripts/eval.sh $(ls -d /mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80/wandb/run-*/glob/episode_0256 | tail -1) - <GPU> 4 $EVAL_FLAGS
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/gy_T320_1310K bash scripts/eval.sh $(ls -d /mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320/wandb/run-*/glob/episode_0064 | tail -1) - <GPU> 4 $EVAL_FLAGS
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/rb_T80_1310K  bash scripts/eval.sh $(ls -d /mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80/wandb/run-*/glob/episode_0256 | tail -1) - <GPU> 4 $EVAL_FLAGS
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/rb_T320_1310K bash scripts/eval.sh $(ls -d /mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320/wandb/run-*/glob/episode_0064 | tail -1) - <GPU> 4 $EVAL_FLAGS
+
+
+########################################################################################
+# 3. Re-launch after OOM (2026-11-16). Both extension runs died in ppo_update on a 48 GB
+#    Ada card shared with other users' processes; moved to Blackwell 2 / 5 (96 GB): the longer one (red/blue T320,
+#    655K steps left) on GPU 2, whose current run ends first (~11-17 15:50 vs 19:17 on GPU 5).
+#    Rows the dead runs wrote after their last checkpoint (green/yellow T80 ep 193-203,
+#    red/blue T320 ep 33) are redone here: drop them when merging curves.
+########################################################################################
+
+# green/yellow T80: from episode_0192 (983,040 steps) of run-20261115_220351-5dn2gqys, 64 more -> ep 256 (1,310,720)
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80/wandb/run-20261115_220351-5dn2gqys/glob/episode_0192 MAX_EPISODES=64 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=32 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80 bash scripts/train.sh t80a 0 5 normal configs/stack_cube_1x1.yaml spatialvla on
+
+# red/blue T320: the dead extension (run-20261116_121942-atkb4h45) saved no checkpoint, so again from
+# episode_0032 (655,360 steps) of the first run, 32 more -> ep 64 (1,310,720)
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320/wandb/run-20261114_145302-110mm1tv/glob/episode_0032 MAX_EPISODES=32 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=8 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320 bash scripts/train.sh t320a 0 2 normal configs/stack_cube_1x1_red_blue.yaml spatialvla on
+
+
+########################################################################################
+# 4. Re-launch 2026-11-17 01:20. All four runs stopped together at 11-16 23:27-23:30 with no
+#    traceback / OOM report: they were foreground jobs of a terminal session that closed
+#    (SIGHUP). From now on launch with nohup (or inside tmux) so a dropped connection
+#    does not kill them. Logs: <RUN_OUT_DIR>/launch_<time>.log ; follow with tail -f.
+#    GPUs: all on 96 GB Blackwell. GPU 2 (empty) takes two runs: the longest (red/blue T320)
+#    and the shortest (green/yellow T80), so the long one has the card alone after ~15 h.
+#    Rows written after each checkpoint by the dead runs are redone: drop them when merging.
+########################################################################################
+
+cd /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS && conda activate CE_SpVLA
+
+# red/blue T320  -> GPU 2 : from episode_0032 (655,360), 32 more (655,360 steps, ~30 h)
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320/wandb/run-20261114_145302-110mm1tv/glob/episode_0032 MAX_EPISODES=32 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=8 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320 nohup bash scripts/train.sh t320a 0 2 normal configs/stack_cube_1x1_red_blue.yaml spatialvla on > /mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320/launch_$(date +%m%d_%H%M).log 2>&1 &
+
+# green/yellow T80 -> GPU 2 : from episode_0192 (983,040), 64 more (327,680 steps, ~15 h)
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80/wandb/run-20261115_220351-5dn2gqys/glob/episode_0192 MAX_EPISODES=64 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=32 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80 nohup bash scripts/train.sh t80a 0 2 normal configs/stack_cube_1x1.yaml spatialvla on > /mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80/launch_$(date +%m%d_%H%M).log 2>&1 &
+
+# red/blue T80 -> GPU 3 : from episode_0160 (819,200), 96 more (491,520 steps, ~23 h)
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80/wandb/run-20261116_122142-0764hw25/glob/episode_0160 MAX_EPISODES=96 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=32 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80 nohup bash scripts/train.sh t80a 0 3 normal configs/stack_cube_1x1_red_blue.yaml spatialvla on > /mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80/launch_$(date +%m%d_%H%M).log 2>&1 &
+
+# green/yellow T320 -> GPU 5 : from episode_0040 (819,200), 24 more (491,520 steps, ~23 h)
+RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320/wandb/run-20261116_094059-ow7mppdk/glob/episode_0040 MAX_EPISODES=24 ENV_ID=StackCubeBridge-v1 EVAL_INTERVAL=8 RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320 nohup bash scripts/train.sh t320a 0 5 normal configs/stack_cube_1x1.yaml spatialvla on > /mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320/launch_$(date +%m%d_%H%M).log 2>&1 &
+
+
+########################################################################################
+# 5. Matched-reset comparison: T=80 @ 327,680 steps (episode_0064) has the same reset count
+#    (64 episodes x 64 envs = 4,096) as T=320 @ 1,310,720 steps. Same eval flags as section 2.
+#    Results feed doc/reb_result.md (python tools/reb_results.py).
+########################################################################################
+
+EVAL_FLAGS="--eval-mode single --eval-pose-sets 4 --eval-rounds 0-3 --eval-domains in_domain,out_of_domain,stacked,close"
+
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/gy_T80_327K bash scripts/eval.sh /mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80/wandb/run-20261114_104556-ulvrxeqy/glob/episode_0064 - <GPU> 4 $EVAL_FLAGS
+RUN_OUT_DIR=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval/rb_T80_327K bash scripts/eval.sh /mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80/wandb/run-20261114_145248-gqsan2or/glob/episode_0064 - <GPU> 4 $EVAL_FLAGS

@@ -1,0 +1,19 @@
+{
+  "cronos_dir": "/mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS",
+  "defaults": {"env_id": "StackCubeBridge-v1", "seed": 0, "reset": "normal", "vla": "spatialvla",
+               "eer": "on", "max_restarts": 5},
+  "jobs": [
+    {"name": "gy_T320", "gpu": 0, "mode": "t320a", "config": "configs/stack_cube_1x1.yaml",
+     "run_tag": "CRONOS-spatialvla-stack_cube_1x1-T320-normal-seed0",
+     "run_out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320", "target_episode": 64, "eval_interval": 8},
+    {"name": "rb_T320", "gpu": 1, "mode": "t320a", "config": "configs/stack_cube_1x1_red_blue.yaml",
+     "run_tag": "CRONOS-spatialvla-stack_cube_1x1_red_blue-T320-normal-seed0",
+     "run_out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T320", "target_episode": 64, "eval_interval": 8},
+    {"name": "rb_T80", "gpu": 2, "mode": "t80a", "config": "configs/stack_cube_1x1_red_blue.yaml",
+     "run_tag": "CRONOS-spatialvla-stack_cube_1x1_red_blue-T80-normal-seed0",
+     "run_out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS_Reb/red_blue/T80", "target_episode": 256, "eval_interval": 32},
+    {"name": "gy_T80", "gpu": 2, "mode": "t80a", "config": "configs/stack_cube_1x1.yaml",
+     "run_tag": "CRONOS-spatialvla-stack_cube_1x1-T80-normal-seed0",
+     "run_out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T80", "target_episode": 256, "eval_interval": 32}
+  ]
+}

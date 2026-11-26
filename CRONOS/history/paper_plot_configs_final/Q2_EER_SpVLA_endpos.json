@@ -1,0 +1,25 @@
+{
+  "_comment": [
+    "Q2 T=2560 w/ EER 前兩個 episode 的 segment 結束位置，依場景上色，SpatialVLA",
+    "由 history/paper_plot_configs/Q2_b.json 轉成（2026-11-13 版），路徑改指 CRONOS_database/V2_exp"
+  ],
+  "name": "Q2_EER_SpVLA_endpos",
+  "out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS/fig_final/Q2",
+  "smoothing_window": 5,
+  "actor_kind": "obj,recep",
+  "phase": "end",
+  "step_range": "0:163840,163841:327680",
+  "color_by": "scene",
+  "legend": {
+    "fontsize": 24
+  },
+  "groups": [
+    {
+      "label": "T=2560 w\\ EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p0"
+      ]
+    }
+  ]
+}

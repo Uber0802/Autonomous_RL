@@ -37,7 +37,7 @@ from tqdm import tqdm
 from envs import rng_streams
 from evaluation import outputs as O
 from evaluation import records as R
-from evaluation.plan import OOD_OBJ_SET, EvalPlan, fingerprint_differences, unit_key
+from evaluation.plan import VALID_DOMAINS, EvalPlan, domain_obj_set, fingerprint_differences, unit_key
 
 TERMINAL_KEYS = ("success", "consecutive_grasp", "is_src_obj_grasped")
 
@@ -239,6 +239,12 @@ class SequentialEvaluator:
                 obs, _, _ = self.env.reset(obj_set_override=obj_set, group_idx_override=p.group_idx_override,
                                            skip_scheduler=True, layout_ids=ids)
                 self.env.set_task(objs, receps)
+                # Env-specific start state that depends on each env's task (e.g.
+                # `stacked`: target on top of source); a no-op for ID / OOD.
+                hook = getattr(self.env.env.unwrapped, "apply_eval_domain", None)
+                if hook is not None and eval_kind not in VALID_DOMAINS:
+                    hook(eval_kind)
+                    obs = self.env.get_obs_image()
                 layout_rows = self._layout_rows(p, seq, eval_kind, ids, orders)
                 self._reseed_policy(rng_streams.policy_seed(self.plan.policy_seed, eval_kind, seq.seq_idx, p.label))
                 unit_trials = []
@@ -286,6 +292,11 @@ class SequentialEvaluator:
     @torch.no_grad()
     def run(self) -> dict:
         plan = self.plan
+        supported = getattr(self.env.env.unwrapped, "EVAL_DOMAINS", VALID_DOMAINS)
+        missing = [d for d in self.settings.domains if d not in supported]
+        if missing:
+            raise ValueError(f"eval domain(s) {missing} are not implemented by "
+                             f"{type(self.env.env.unwrapped).__name__} (supports {list(supported)})")
         done = self._prepare_directory()
         plan_dict = json.loads((self.glob_dir / "eval_plan.json").read_text())
         print(plan.describe())
@@ -305,7 +316,7 @@ class SequentialEvaluator:
 
         try:
             for eval_kind in self.settings.domains:
-                obj_set = self.obj_set if eval_kind == "in_domain" else OOD_OBJ_SET
+                obj_set = domain_obj_set(eval_kind, self.obj_set)
                 print(f"\n[eval] {eval_kind} (obj_set={obj_set})")
                 for p in plan.passes:
                     for seq in p.sequences:

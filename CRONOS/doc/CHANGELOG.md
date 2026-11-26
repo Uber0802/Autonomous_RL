@@ -20,6 +20,54 @@ from V0.93c–V0.95. V0.99 is the first stamp that matches the code.
 
 ---
 
+## ICLR release — 2026-11-26 (after V0.99; version stamp still `V0.99`)
+
+Everything since the V0.99 release, integrated on the `iclr_release` branch.
+`version.py` has **not** been bumped: the StackCubeBridge runs below were made
+with this code and are stamped `V0.99`. Nothing here changes the numbers of a
+`PickPlaceNxM-v1` run.
+
+**Added**
+- `envs/stack_cube.py`: `StackCubeBridge-v1` — stack one 3 cm cube on another on the
+  Bridge table (same robot, camera and backgrounds as `PickPlaceNxM-v1`). The YAML
+  `obj` / `recep` are cube colours; a config trains both directions as two tasks
+  (`configs/stack_cube_1x1.yaml`, `configs/stack_cube_1x1_red_blue.yaml`). Selected
+  with `ENV_ID=StackCubeBridge-v1` (`train.sh`) / `--env-id`. Reset mode `normal`
+  only: HSR and LSR are rejected at startup.
+- Standalone eval: env-specific start-state domains (`evaluation/plan.py`
+  `EXTRA_DOMAINS`). `stacked` (target cube on its source, the reverse of the goal)
+  and `close` (cubes 4.5 cm apart, obj_set `rand_close`), both `StackCubeBridge-v1`.
+  An env lists what it implements in `EVAL_DOMAINS`; the evaluator refuses a domain
+  the env lacks. The default selection (`in_domain,out_of_domain`) is unchanged.
+- `eval_only.py` takes `env_id` from the checkpoint's training `run_config`
+  (CLI > run_config > default) and records the source in the provenance;
+  `scripts/eval.sh` no longer passes `--env-id PickPlaceNxM-v1`. Checkpoints
+  without a run_config still evaluate on `PickPlaceNxM-v1`.
+- `train.sh`: `RESUME=<glob>/episode_XXXX` (`--resume-from`) continues an
+  interrupted run; `MAX_EPISODES` overrides the mode's episode count (the reset
+  budget follows it); `EVAL_INTERVAL` overrides the mode's `--eval-interval`.
+- `--resume-scene` / `--resume-scene-pose` (`RESUME_SCENE=1`, `RESUME_SCENE_POSE`):
+  for `--reset-mode none`, the first episode of a resumed run restores every
+  object / receptacle pose from the prior run's `segment_pose.csv` (`phase=end` of
+  the checkpoint episode's last segment), replays that boundary's HSR without
+  counting it again, and does not count the process's initial `env.reset()`.
+  `PickPlaceNxM-v1` only. **Not yet verified end to end on a GPU in this tree.**
+- `tools/resume_watchdog.py`: relaunches runs that stop before their target
+  episode from the newest complete checkpoint.
+- `tools/hsr_position_sweep.py`, `hsr_vlm_judge.py`, `hsr_vlm_metrics.py`: HSR
+  detector study (position rules vs a VLM's reset verdict on rendered placements).
+- `tests/test_stack_cube.py`; env-specific domain tests in `tests/test_eval_plan.py`.
+- Analysis tools: figure caption option and the restyled rollout figure
+  (`plotting/plot_eval_success.py`, `plot_rollout_success.py`);
+  `history/paper_plot_configs_final/`.
+
+**Fixed**
+- `tests/test_eval_plan.py::test_mcnemar_pairs_every_round` raised
+  `ModuleNotFoundError` instead of skipping when `plotting/` is absent, i.e. in
+  every public checkout.
+
+---
+
 ## V0.99 — 2026-09-26 (early release)
 
 **Changed**

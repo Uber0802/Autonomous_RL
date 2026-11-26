@@ -29,8 +29,15 @@ stack on (target). Instruction: ``"stack the <src> block on the <tgt> block"``
 plus the stacking-specific ones used by ``compute_dense_reward`` (ManiSkill
 ``StackCube-v1``'s staged reward, adapted to the WidowX gripper).
 
-How this env is wired into training (task scheduler, LSR backward goal, HSR
-rules, eval plan) is NOT decided yet; nothing outside this file imports it.
+Wiring
+------
+``main.py`` / ``eval_only.py`` import this module to register the env;
+``CronosWrapper`` dispatches on ``ENV_ID`` to ``gym_kwargs`` /
+``seed_reset_options`` below. Select it with ``ENV_ID=StackCubeBridge-v1``
+(``scripts/train.sh``) or ``--env-id StackCubeBridge-v1``; the YAML group's
+``obj`` / ``recep`` are then 1-based cube colours (``configs/stack_cube_1x1.yaml``).
+Reset mode ``normal`` only: HSR and LSR are rejected at startup. Standalone
+eval adds the start-state domains ``stacked`` and ``close`` (``EVAL_DOMAINS``).
 """
 
 from __future__ import annotations
@@ -100,6 +107,32 @@ def _pose_preset(n: int, half_extent) -> dict:
 
 STACK_POSE_PRESETS = {n: _pose_preset(n, ID_HALF_EXTENT) for n in (2, 3, 4)}
 STACK_POSE_PRESETS_OOD = {n: _pose_preset(n, OOD_HALF_EXTENT) for n in (2, 3, 4)}
+
+# `close` eval domain (obj_set "rand_close"): slot 0 on an in-domain grid point,
+# slot 1 CLOSE_DIST away in one of CLOSE_DIRS directions, kept inside the
+# in-domain extent + CLOSE_MARGIN. 4.5 cm centre to centre is just over two
+# half-diagonals (2 x 2.12 cm), so the cubes never interpenetrate whatever their
+# yaw; aligned, the faces are 1.5 cm apart — too narrow for a finger.
+CLOSE_DIST = 0.045
+CLOSE_DIRS = 8
+CLOSE_MARGIN = 0.03
+
+
+def close_pose_configs(n: int) -> np.ndarray:
+    """[L, n, 3] layouts for the `close` domain (n = 2 only)."""
+    if n != 2:
+        raise ValueError("the `close` eval domain is defined for N=2 cubes")
+    centre = np.array([-0.16, 0.0])
+    half = np.array(ID_HALF_EXTENT)
+    out = []
+    for g in GRID_POS_UNIT:
+        p0 = centre + g * half
+        for k in range(CLOSE_DIRS):
+            a = 2 * np.pi * k / CLOSE_DIRS
+            p1 = p0 + CLOSE_DIST * np.array([np.cos(a), np.sin(a)])
+            if np.all(np.abs(p1 - centre) <= half + CLOSE_MARGIN):
+                out.append([[*p0, SPAWN_Z], [*p1, SPAWN_Z]])
+    return np.asarray(out)
 DEFAULT_CUBES = {2: ["green", "yellow"], 3: ["green", "yellow", "red"],
                  4: ["green", "yellow", "red", "blue"]}
 
@@ -175,8 +208,9 @@ class StackCubeBridge(BasePickPlace):
         layout_ids         per-env int64 (envs/rng_streams.py): layout + yaw
         select_overlay_ids per-env int: background image
         obj_set            "rand_ood" -> out-of-domain layout table (wider
-                           grid); "fixed" -> layout from episode_id; else
-                           in-domain random
+                           grid); "rand_close" -> the two cubes 4.5 cm apart
+                           (eval domain `close`); "fixed" -> layout from
+                           episode_id; else in-domain random
     After a reset the task is slot 0 on slot 1 until `set_current_task`.
     """
 
@@ -218,12 +252,15 @@ class StackCubeBridge(BasePickPlace):
         self.overlay_mix_numpy = [v["mix"] for v in model_db_table.values()]
 
     def _generate_init_pose(self, domain: str = "id"):
-        """Select the ID or OOD layout table (each built once and cached:
-        N=4 enumerates 36^4 grid combos)."""
+        """Select the layout table for `domain` (id / ood / close), each built
+        once and cached (N=4 enumerates 36^4 grid combos)."""
         cache = self.__dict__.setdefault("_pose_cache", {})
         if domain not in cache:
-            preset = (STACK_POSE_PRESETS_OOD if domain == "ood" else STACK_POSE_PRESETS)[self.NUM_CUBES]
-            cache[domain] = generate_pose_configs(**preset)
+            if domain == "close":
+                cache[domain] = close_pose_configs(self.NUM_CUBES)
+            else:
+                preset = (STACK_POSE_PRESETS_OOD if domain == "ood" else STACK_POSE_PRESETS)[self.NUM_CUBES]
+                cache[domain] = generate_pose_configs(**preset)
         self.pose_domain = domain
         self.xyz_configs = cache[domain]
         self.quat_configs = np.stack([euler2quat(0, 0, y) for y in CUBE_YAWS])  # [Q, 4] wxyz
@@ -315,7 +352,7 @@ class StackCubeBridge(BasePickPlace):
         b = len(env_idx)
         assert b == self.num_envs, "StackCubeBridge resets all envs at once"
         obj_set = options.get("obj_set", "rand")
-        self._generate_init_pose("ood" if obj_set == "rand_ood" else "id")
+        self._generate_init_pose({"rand_ood": "ood", "rand_close": "close"}.get(obj_set, "id"))
 
         n_layout, n_yaw, n_bg = len(self.xyz_configs), len(self.quat_configs), len(self.overlay_images_numpy)
         total = n_layout * n_yaw * n_bg
@@ -401,6 +438,49 @@ class StackCubeBridge(BasePickPlace):
     def get_language_instruction(self) -> List[str]:
         return [stack_instruction(CUBE_NAMES[s], CUBE_NAMES[t])
                 for s, t in zip(self.select_src_ids.tolist(), self.select_tgt_ids.tolist())]
+
+    # --- standalone-eval start states (evaluation/plan.py EXTRA_DOMAINS) ----
+
+    EVAL_DOMAINS = ("in_domain", "out_of_domain", "stacked", "close")
+
+    def apply_eval_domain(self, domain: str):
+        """Called by the evaluator after reset + set_task (the start state of
+        `stacked` depends on each env's task). `close` is a layout table, so
+        nothing to do here.
+
+        stacked: each env's TARGET cube is placed on its SOURCE cube (same yaw),
+        the reverse of the goal, then settled with the robot parked out of the
+        way and put back at its initial pose.
+        """
+        if domain != "stacked":
+            return
+        b = self.num_envs
+        src_p, src_q = self._gather("p", self.select_src_ids), self._gather("q", self.select_src_ids)
+        top_p = src_p + torch.tensor([0.0, 0.0, 2 * CUBE_HALF_SIZE + 0.001], device=self.device)
+        for k, name in enumerate(CUBE_NAMES):
+            m = self.select_tgt_ids == k
+            if not m.any():
+                continue
+            a = self.objs_cube[name]
+            p, q = a.pose.p.clone(), a.pose.q.clone()
+            p[m], q[m] = top_p[m], src_q[m]
+            a.set_pose(Pose.create_from_pq(p=p, q=q))
+        self.agent.robot.set_pose(self.safe_robot_pos)
+        self._settle(0.5)
+        self._restore_robot()
+
+    def _restore_robot(self):
+        """Robot back to its initial pose / qpos, GPU state pushed so the next
+        render shows it there, controller targets reset (as ResetStrategy.reset_robot)."""
+        self.agent.robot.set_pose(self.initial_robot_pos)
+        self.agent.reset(init_qpos=self.initial_qpos)
+        if self.gpu_sim_enabled:
+            self.scene._gpu_apply_all()
+            self.scene.px.gpu_update_articulation_kinematics()
+            self.scene._gpu_fetch_all()
+        ctrl = self.agent.controller
+        for c in (ctrl.values() if isinstance(ctrl, dict) else [ctrl]):
+            c.reset()
 
     def get_all_slot_poses(self):
         """Per-slot poses for main.py's segment_pose.csv (same layout as

@@ -38,6 +38,7 @@ from envs.wrapper import CronosWrapper
 from envs.suite import TaskSuite
 from envs.scheduler import TaskScheduler
 import envs.bridge_multi  # Trigger environment registration
+import envs.stack_cube  # registers StackCubeBridge-v1
 from evaluation.plan import build_plan, build_scenes, checkpoint_progress, plan_fingerprint, resolve_eval_settings
 from evaluation.provenance import (check_against_training, resolve_config_path, resolve_policy_args,
                                    scene_definition)
@@ -188,6 +189,18 @@ class EvalRunner:
         print("[eval] policy: " + ", ".join(f"{k}={v!r} ({pa['sources'][k]})" for k, v in pa["values"].items()))
         for w in pa["warnings"]:
             print(f"[eval] WARNING: {w}")
+        # Env: CLI > the checkpoint's training run_config > default. Without this
+        # a StackCubeBridge checkpoint would silently be evaluated on
+        # PickPlaceNxM (its YAML indices then name carrots / plates).
+        from evaluation.plan import cli_flag_given
+        from evaluation.provenance import _read_run_config
+        env_src = "cli" if cli_flag_given("env_id", sys.argv[1:]) else "default"
+        if env_src == "default" and args.vla_load_path:
+            rc_env = (_read_run_config(Path(args.vla_load_path)) or {}).get("env_id")
+            if rc_env:
+                args.env_id, env_src = rc_env, "checkpoint run_config"
+        self.provenance["env_id"] = dict(value=args.env_id, source=env_src)
+        print(f"[eval] env: {args.env_id} ({env_src})")
         import shutil as _shutil
         if not (args.eval_resume and (self.glob_dir / "experiment_config.yaml").exists()):
             _shutil.copy2(args.config_path, self.glob_dir / "experiment_config.yaml")

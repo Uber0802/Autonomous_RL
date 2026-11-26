@@ -13,5 +13,7 @@ simpler_env/policies/octo/action_ensemble.py
 simpler_env/policies/octo/octo_model.py
 simpler_env/policies/openvla/__init__.py
 simpler_env/policies/openvla/openvla_train.py
+simpler_env/policies/spatialvla/__init__.py
+simpler_env/policies/spatialvla/spatialvla_train.py
 simpler_env/utils/__init__.py
 simpler_env/utils/replay_buffer.py

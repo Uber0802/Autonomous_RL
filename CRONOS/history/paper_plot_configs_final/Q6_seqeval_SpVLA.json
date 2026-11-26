@@ -1,0 +1,59 @@
+{
+  "_comment": [
+    "Q6 sequential eval（每個序列位置的 SR / chained SR），SpatialVLA",
+    "由 history/paper_plot_configs/Q6_seq_SpVLA.json 轉成（2026-11-13 版），路徑改指 CRONOS_database/V2_exp"
+  ],
+  "name": "Q6_seqeval_SpVLA",
+  "out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS/fig_final/Q6",
+  "metric": [
+    "success",
+    "success_chained"
+  ],
+  "seq_kind": "each",
+  "final_eval_runs": {
+    "T=320 w/ EER": [
+      "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/base/seed0/p2",
+      "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/base/seed1/p2"
+    ],
+    "T=2560 w/ CL, EER": [
+      "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/CL320/seed0/p2",
+      "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/CL320/seed1/p2"
+    ],
+    "T=80": [
+      "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T80/base/seed0/run-20260627_212352-fujzvku5/glob"
+    ],
+    "T=2560 w/ EER": [
+      "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/run-20260919_004520-g8iy3q3c/glob",
+      "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/run-20260919_004538-irokgw0w/glob"
+    ]
+  },
+  "groups": [
+    {
+      "label": "T=80",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T80/base/seed0/offline-run-20260922_175925-cyqug0u2/glob"
+      ]
+    },
+    {
+      "label": "T=320 w/ EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/base/seed0/offline-run-20260922_111726-3vv47mqr/glob",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/base/seed1/offline-run-20260922_144102-acwru9o5/glob"
+      ]
+    },
+    {
+      "label": "T=2560 w/ EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/offline-run-20260920_192340-cclm17hb/glob",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/offline-run-20260921_005935-bs7lv0vl/glob"
+      ]
+    },
+    {
+      "label": "T=2560 w/ CL, EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/CL320/seed0/offline-run-20260919_113902-kmwdjpdg/glob",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/CL320/seed1/offline-run-20260919_154140-rit9yu51/glob"
+      ]
+    }
+  ]
+}

@@ -12,6 +12,8 @@ CRONOS is a refactored robotic manipulation training benchmark designed for **no
 - **Dual VLA support** — `--policy openvla|spatialvla` switches between OpenVLA-7B and SpatialVLA-4B adapters (7-token vs 3-token action sequences).
 - **PPO or GRPO** — `--alg-name grpo` swaps the critic-free path in (**experimental** — see [Version](#version)); grouping is selectable at three nesting levels (`batch` / `scene` / `task`), with `batch` verified bit-identical to AutoRL's `compute_returns_grpo`.
 - **Orthogonal reset dimensions** — LSR (learned reset policy), HSR (respawn fallen actors), EER (gripper re-home), and Perturbation (the reset goal is sometimes a *different receptacle* instead of the table), each toggled independently.
+- **Two environments** — `PickPlaceNxM-v1` (objects onto receptacles, the default) and `StackCubeBridge-v1` (stack one 3 cm cube on another, both directions as two tasks), on the same Bridge table, robot and camera; see [StackCubeBridge-v1](#stackcubebridge-v1).
+- **Resumable runs** — an interrupted run continues from its last checkpoint with its counters and task schedule, and a non-episodic run can also get its scene back; `tools/resume_watchdog.py` relaunches stopped runs automatically. See [Resuming an interrupted run](#resuming-an-interrupted-run).
 - **Modular Environment** — decoupled `reset_strategy`, `reward_shaping`, `task_suite`, and `task_scheduler`.
 - **Efficient Rollouts** — multi-task execution with GPU-parallelized ManiSkill environments, memory-mapped replay buffers.
 - **Analysis-ready outputs** — per-segment CSVs recording both sides of every segment boundary (see [Training-time outputs](#training-time-outputs)).
@@ -189,6 +191,69 @@ GRPO_STD_SCOPE=none bash scripts/train.sh t320a 0 3 normal four_group_sequential
 
 `RUN_TAG` carries the VLA tag (`CRONOS-openvla-<config>-<horizon>-<reset>-seed<N>`), so OpenVLA and SpatialVLA runs land in separate output dirs.
 
+**Environment variables** read by `train.sh` (all optional; unset, every mode behaves as before):
+
+| Variable | Effect |
+|---|---|
+| `CKPT=<glob>/episode_XXXX` | checkpoint the **next** segment (`b` / `c` modes) starts from |
+| `RESUME=<glob>/episode_XXXX` | continue an **interrupted** run of the same mode (see below) |
+| `MAX_EPISODES=N` | episodes to run instead of the mode's count; the reset budget follows it |
+| `RESUME_SCENE=1`, `RESUME_SCENE_POSE=<csv>` | with `RESUME` and reset `noep`: restore the scene too |
+| `EVAL_INTERVAL=N` | training-time eval every N episodes (mode default: 4; 1 for T1280 / T2560) |
+| `ENV_ID=<env>` | `PickPlaceNxM-v1` (default) or `StackCubeBridge-v1` |
+| `RUN_OUT_DIR=<dir>` | run output root (default `./$RUN_TAG`) |
+| `LEGACY_RNG=1`, `GRPO_STD_SCOPE=…`, `PERTURB_RECEP_PROB=P` | see *Random streams*, GRPO and Perturbation |
+
+#### Resuming an interrupted run
+
+`CKPT` and `RESUME` are different things. `CKPT` loads weights to start the next
+segment of a chained run (`t320a` → `t320b`). `RESUME` continues the *same* run
+after a crash: weights, optimizers, the episode / step / reset counters and the
+task-schedule cursor all come from the checkpoint (`--resume-from`). Launch it
+with the same arguments as the original run and set `MAX_EPISODES` to the
+episodes that remain:
+
+```bash
+# a t320a run (32 episodes) that died after episode_0008
+RESUME=/path/to/glob/episode_0008 MAX_EPISODES=24 \
+    bash scripts/train.sh t320a 0 3 normal four_group_sequential_2x2 spatialvla
+```
+
+A new process has no live scene, so its first episode calls `env.reset()`. For
+episodic modes that is what the run would have done anyway. For `noep`
+(`--reset-mode none`) it would re-randomise a scene the run was meant to keep,
+so add `RESUME_SCENE=1` (`--resume-scene`): every object and receptacle is put
+back at the pose the interrupted run recorded at the end of that episode
+(`segment_pose.csv` next to the checkpoint, `phase=end`; needs the default
+`--record-segment-pose`), that boundary's HSR respawn is replayed, and the reset
+is not counted. Object velocities and the arm pose are not restored (objects are
+at rest at a boundary; EER re-homes the arm). The run stops with an error if the
+pose file does not match the checkpoint's step count or the scene's objects.
+
+`tools/resume_watchdog.py <jobs.json>` automates this for a set of runs: it
+relaunches any run that stops before its target episode from its newest complete
+checkpoint (the jobs-file format is in the tool's docstring).
+
+#### StackCubeBridge-v1
+
+Two 3 cm cubes on the Bridge table; the task is `stack the <colour> block on the
+<colour> block`, and a config normally trains both directions as two tasks.
+
+```bash
+ENV_ID=StackCubeBridge-v1 bash scripts/train.sh t320a 0 3 normal stack_cube_1x1 spatialvla
+```
+
+- In the YAML, `obj` / `recep` are 1-based cube colours: 1 green, 2 yellow, 3 red,
+  4 blue, 5 orange, 6 purple. `"put recep1 on obj1"` is a valid task (either cube
+  can be the source). See `configs/stack_cube_1x1.yaml` (green / yellow) and
+  `configs/stack_cube_1x1_red_blue.yaml`.
+- Reset mode `normal` only, EER on or off. HSR and LSR (and so `noep`) are
+  rejected at startup.
+- `success` = source cube on the target with contact at the final step.
+- Start poses: a 6×6 grid of ±(0.075, 0.075) m in domain; the same grid stretched
+  to ±(0.11, 0.15) m out of domain. Standalone eval adds two start-state domains
+  for this env, `stacked` and `close` (see [Evaluation](#evaluation-standalone)).
+
 **Random streams.** Scenes and the task schedule are drawn independently, and
 neither depends on the policy's sampling on the GPU:
 
@@ -257,6 +322,10 @@ Key training flags:
 | `--grpo-group-scope` | `batch` | GRPO only. What counts as one group: all three are per-segment. `batch` (whole segment — the statistic AutoRL uses, bit-identical) \| `scene` (segment × YAML group) \| `task` (segment × fan-out sub-block). Sizes for `four_group_sequential_2x2`: 64 / 16 / 4 |
 | `--grpo-std-scope` | `group` | GRPO only. Divide group-centred rewards by `group` / `global` std, or `none`. |
 | `--alg-grpo-fix` | on | GRPO only. Compute reward statistics from non-zero rewards only (AutoRL's `alg_grpo_fix`) |
+| `--env-id` | `PickPlaceNxM-v1` | `PickPlaceNxM-v1` or `StackCubeBridge-v1` (`ENV_ID` in `train.sh`) |
+| `--resume-from` | `""` | Checkpoint dir of an interrupted run to continue (`RESUME`); restores counters and the task schedule |
+| `--resume-scene` / `--resume-scene-pose` | off / `<resume-from>/../segment_pose.csv` | With `--resume-from` and `--reset-mode none`: restore the recorded scene instead of re-randomising it (`RESUME_SCENE`, `RESUME_SCENE_POSE`) |
+| `--max-episodes` | set by the `train.sh` mode | Episodes to run in this process (`MAX_EPISODES`) |
 | `--wandb-dir` | `""` | Run output root. Created and validated before `wandb.init`; a run that cannot land here fails instead of silently going to `$TMPDIR` |
 | `--num-envs` | 64 | Total parallel environments |
 | `--segment-len` | 80 | Steps per segment (AutoRL: 80) |
@@ -323,6 +392,22 @@ and the seed, so any subset reproduces those rounds of a full run.
 poses (one per block slot, 4 with 16-env scenes); round 6 starts pose set 1 with
 new poses. `pose_sets: K` gives K × 24 orderings on 4K start layouts.
 
+**Domains.** Each selected domain is evaluated on the same rounds. `in_domain`
+(the training layouts) and `out_of_domain` (`rand_ood` layouts) exist for every
+env and are the default. An env can add start-state domains; the evaluator stops
+before rollout if a requested domain is not implemented by the env.
+
+| domain | env | start state |
+|---|---|---|
+| `in_domain` | all | the run's own layouts |
+| `out_of_domain` | all | out-of-domain layouts |
+| `close` | `StackCubeBridge-v1` | the two cubes 4.5 cm apart centre to centre (1.5 cm between faces when aligned), 8 directions |
+| `stacked` | `StackCubeBridge-v1` | in-domain layout, then the task's target cube placed **on** its source — the reverse of the goal, so the policy must unstack first |
+
+**Env.** The env is not an argument of `eval.sh`: `eval_only.py` takes `env_id`
+from the checkpoint's training `run_config` (`PickPlaceNxM-v1` when there is
+none); `--env-id` overrides it. The value and its source are printed at startup.
+
 **Resume / shards.** After a crash, rerun the same command with
 `--eval-resume <glob>`: finished rounds are skipped, a half-finished round is
 rerun. Rounds can also be split across GPUs (`--eval-rounds 0-2` / `3-5`) and merged
@@ -358,6 +443,9 @@ eval:
 bash scripts/eval.sh /path/to/glob/episode_0128 - 0
 bash scripts/eval.sh /path/to/glob/episode_0128 - 0 4 --eval-rounds 0-5 --eval-domains in_domain
 bash scripts/eval.sh /path/to/glob/episode_0128 - 0 4 --eval-resume /path/to/eval/wandb/offline-run-…/glob
+# StackCubeBridge-v1 checkpoint, single-task eval on all four domains
+bash scripts/eval.sh /path/to/glob/episode_0064 - 0 4 --eval-mode single --eval-rounds 0-3 \
+    --eval-domains in_domain,out_of_domain,stacked,close
 ```
 
 `--num-envs` is **not** needed — it is the sum of per-group `num_envs`, and eval
@@ -403,7 +491,8 @@ Eval flags (the bracketed name is the `eval:` key):
 | `--eval-sequence-seed` / `--eval-layout-seed` / `--eval-policy-seed` | -1 | streams; -1 = `--seed` |
 | `--eval-layout-slots` [layout_slots] | -1 | start poses per block |
 | `--eval-scene-schedule` [scene_schedule] | `parallel` | `parallel` or `serial` |
-| `--eval-domains` [domains] | `in_domain,out_of_domain` | comma-separated; `--no-eval-ood` = `in_domain` |
+| `--eval-domains` [domains] | `in_domain,out_of_domain` | comma-separated; `--no-eval-ood` = `in_domain`. `stacked` / `close` on `StackCubeBridge-v1` (see *Domains*) |
+| `--env-id` | from the checkpoint | override the env the checkpoint was trained on |
 | `--record-video` / `--video-envs-per-block` | true / -1 | videos, first K envs of each block |
 | `--record-eval-pose` / `--eval-pose-phase` | true / `both` | pose CSV |
 | `--segment-len` | 80 | Steps per task rollout |
@@ -558,6 +647,8 @@ The config loader validates:
 | `one_group_half_train_2x2.yaml` | 1 group, 2 train tasks, 4 eval tasks (generalization test) |
 | `one_group_seq_random_2x2.yaml` | 1 group, sequence_random order |
 | `one_group_pure_random_2x2.yaml` | 1 group, pure_random order |
+| `stack_cube_1x1.yaml` | `StackCubeBridge-v1`: green / yellow cubes, both stacking directions (needs `ENV_ID=StackCubeBridge-v1`) |
+| `stack_cube_1x1_red_blue.yaml` | same with red / blue cubes |
 
 ### Minimal single-group config
 
@@ -660,6 +751,10 @@ coincide at `task_idx == 0`.
 | `tools/rebuild_eval_outputs.py` | Rebuild standalone-eval derived files from per-trial rows; merge round shards of one eval |
 | `tools/check_ckpt_compat.py` | Preflight: can a checkpoint tree be loaded by the target LM stack (`tf440` / `tf447`)? No GPU or model load needed |
 | `tools/bench_rollout.py` | Rollout throughput + GPU peak memory per package stack, with a phase breakdown (inference / env.step / buffer / PPO update) |
+| `tools/resume_watchdog.py` | Keep a set of training runs alive: relaunch any run that stops before its target episode from its newest complete checkpoint (`RESUME` + `MAX_EPISODES`); see [Resuming an interrupted run](#resuming-an-interrupted-run) |
+| `tools/hsr_position_sweep.py` | HSR detector study, no policy: place task actors on an (x, y) grid, save the policy-camera image and the `low_z` / `workspace_aabb` verdict for every placement |
+| `tools/hsr_vlm_judge.py` | Ask a Qwen2.5-VL model whether each sweep image needs a reset (runs in its own conda env; see the docstring) |
+| `tools/hsr_vlm_metrics.py` | Compare the VLM verdicts with the position rules: precision / recall / F1, disagreement list, heatmaps |
 
 `bench_rollout.py` exists to make the four-env split answerable rather than
 permanent: it attributes the OpenVLA memory regression (~40 GB → ~55 GB after the
@@ -678,19 +773,19 @@ python tools/bench_rollout.py \
 ```
 
 ## Architecture
-- `envs/` — Environment wrapper, config loader, task scheduler, bridge_multi env
+- `envs/` — Environment wrapper, config loader, task scheduler, the `bridge_multi` (`PickPlaceNxM-v1`) and `stack_cube` (`StackCubeBridge-v1`) envs
 - `training/` — PPO and GRPO algorithms, replay buffer, metrics/CSV recorders
 - `main.py` — Training entry point (train + eval)
 - `eval_only.py` — Standalone eval script (no training)
 - `evaluation/` — Standalone eval: plan (settings, scenes, rounds, coverage, fingerprint), records (CSV schemas, readers/writers), outputs (derived files, status, resume/merge), provenance (training config), sequential (rollout loop)
-- `tests/` — CPU-only tests for eval planning, RNG streams, records, the eval loop and peft checkpoint compatibility (`python -m pytest tests/ -q`)
+- `tests/` — CPU-only tests for eval planning, RNG streams, records, the eval loop, the stack-cube layouts and peft checkpoint compatibility (`python -m pytest tests/ -q`, or `python -m unittest discover -s tests`)
 - `run_paths.py` — Run output directory resolution, shared by both entry points
 - `oom_report.py` — CUDA out-of-memory report (`glob/oom_report.txt`), written by both entry points
 - `version.py` — Single source for the version stamped into every `run_config.json`
 - `configs/` — Sample YAML training configs
 - `configs/eval/` — Legacy reduced-env eval configs (need `--allow-config-mismatch`)
 - `scripts/` — `train.sh`, `eval.sh`, and the plotting requirements `setup.sh` installs
-- `tools/` — Eval-shard merging, checkpoint compatibility, benchmarking, live dashboard
+- `tools/` — Eval-shard merging, checkpoint compatibility, benchmarking, live dashboard, run watchdog, HSR detector study
 - `plotting/` — Plotting and statistics tools; not included in V0.99 (planned for a later release)
 
 ## Version

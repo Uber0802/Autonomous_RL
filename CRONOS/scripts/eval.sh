@@ -19,6 +19,14 @@
 # argument override it. Resolved values land in <glob>/eval_plan.json before rollout.
 # Resume an interrupted eval:  ... - <cuda> 4 --eval-resume <old glob dir>
 #
+# Env is not set here either: eval_only.py takes env_id from the checkpoint's
+# training run_config (PickPlaceNxM-v1 when it has none); pass --env-id to override.
+#
+# StackCubeBridge-v1 also has the start-state domains `stacked` (target cube on
+# the source: reverse stack) and `close` (cubes 4.5 cm apart), e.g. single-task:
+#   bash scripts/eval.sh <ckpt> - 2 4 --eval-mode single --eval-rounds 0-3 \
+#       --eval-domains in_domain,out_of_domain,stacked,close
+#
 # Policy (OpenVLA or SpatialVLA) is not set here: eval_only.py takes policy,
 # vla_path, vla_unnorm_key, vla_temperature_eval and vla_lora_rank from the
 # checkpoint's training run_config (then the config YAML, then per-policy
@@ -89,7 +97,6 @@ export PYTHONPATH="$PYTHONPATH:$(pwd)"
 python eval_only.py \
     --name "CRONOS-eval" \
     --seed 0 \
-    --env-id PickPlaceNxM-v1 \
     "${CONFIG_ARGS[@]}" \
     --segment-len 80 \
     --num-eval-episode $NUM_EVAL_EP \

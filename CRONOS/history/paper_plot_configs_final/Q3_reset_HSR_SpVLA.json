@@ -1,0 +1,72 @@
+{
+  "_comment": [
+    "Q3 精簡版：w/o HSR（=PR）vs w/ HSR，SpatialVLA",
+    "由 history/paper_plot_configs/Q3_few.json 轉成（2026-11-13 版），路徑改指 CRONOS_database/V2_exp"
+  ],
+  "name": "Q3_reset_HSR_SpVLA",
+  "out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS/fig_final/Q3",
+  "smoothing_window": 5,
+  "actor_kind": "obj,recep",
+  "end_steps": 1310720,
+  "end_resets": 1000,
+  "legend": {
+    "fontsize": 24
+  },
+  "axis": {
+    "label_fontsize": 24,
+    "tick_fontsize": 18
+  },
+  "aspect_ratio": "2:1",
+  "sr_ylim": {
+    "in_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.7
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.6
+      }
+    },
+    "out_of_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.7
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.5
+      }
+    }
+  },
+  "groups": [
+    {
+      "label": "w\\o HSR",
+      "runs": [
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p0",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p1",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p2"
+        ],
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p0",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p1",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p2"
+        ]
+      ]
+    },
+    {
+      "label": "w\\   HSR",
+      "runs": [
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed0/run-20260826_111110-z7bp4a01/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed0/run-20260906_211312-te2l90g0/glob"
+        ],
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed1/run-20260826_111112-9od26c34/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed1/run-20260906_211317-r719de9f/glob"
+        ]
+      ]
+    }
+  ]
+}

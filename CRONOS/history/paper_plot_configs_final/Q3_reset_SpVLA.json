@@ -1,0 +1,123 @@
+{
+  "_comment": [
+    "Q3 reset 策略比較 PR / HSR / LSR / PER / HSR-only（T=2560），SpatialVLA",
+    "由 history/paper_plot_configs/Q3.json 轉成（2026-11-13 版），路徑改指 CRONOS_database/V2_exp"
+  ],
+  "name": "Q3_reset_SpVLA",
+  "out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS/fig_final/Q3",
+  "smoothing_window": 5,
+  "actor_kind": "obj,recep",
+  "end_steps": 1310720,
+  "end_resets": 1000,
+  "legend": {
+    "fontsize": 24
+  },
+  "axis": {
+    "label_fontsize": 24,
+    "tick_fontsize": 18
+  },
+  "aspect_ratio": "2:1",
+  "sr_ylim": {
+    "in_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.7
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.6
+      }
+    },
+    "out_of_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.7
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.5
+      }
+    }
+  },
+  "groups": [
+    {
+      "label": "PR",
+      "runs": [
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p0",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p1",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p2"
+        ],
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p0",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p1",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p2"
+        ]
+      ]
+    },
+    {
+      "label": "HSR",
+      "runs": [
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed0/run-20260826_111110-z7bp4a01/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed0/run-20260906_211312-te2l90g0/glob"
+        ],
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed1/run-20260826_111112-9od26c34/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/HSR/seed1/run-20260906_211317-r719de9f/glob"
+        ]
+      ]
+    },
+    {
+      "label": "LSR",
+      "runs": [
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed0/run-20260826_014820-qhkdy954/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed0/run-20260908_141923-ci7ixvzn/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed0/run-20260929_141612-2jpkzyy3/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed0/run-20261001_135859-bli3damf/glob"
+        ],
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed1/run-20260826_015516-w3rry7iq/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed1/run-20260908_141923-81ugx7q4/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed1/run-20260929_141600-679ts0md/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/LSR/seed1/run-20261001_135912-yi3gcwh4/glob"
+        ]
+      ]
+    },
+    {
+      "label": "PER",
+      "runs": [
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed0/run-20260829_024648-erwe9emn/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed0/run-20260910_112051-mwr84gln/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed0/run-20260915_015958-nkvbnyym/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed0/run-20261001_140539-n23g2kav/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed0/run-20261003_135620-i55eaedy/glob"
+        ],
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed1/run-20260829_033735-r716nmes/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed1/run-20260910_112108-488z3hii/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed1/run-20260915_020026-j21huncu/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed1/run-20261001_140621-9lype3br/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/PER/seed1/run-20261003_135710-bqc0xl9i/glob"
+        ]
+      ]
+    },
+    {
+      "label": "HSR-only",
+      "runs": [
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noReset_HSR/seed0/run-20260902_235331-m3kyx1e2/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noReset_HSR/seed0/run-20260911_092305-h03pwicg/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noReset_HSR/seed0/run-20261003_135909-ry3ibmjx/glob"
+        ],
+        [
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noReset_HSR/seed1/run-20260902_235354-3frjuvmf/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noReset_HSR/seed1/run-20260911_092326-4rfh45br/glob",
+          "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noReset_HSR/seed1/run-20261003_135926-ufs7iwlc/glob"
+        ]
+      ]
+    }
+  ]
+}

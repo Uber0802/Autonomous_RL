@@ -23,7 +23,8 @@ pose set   R consecutive rounds that share one set of start poses. R = (n-1)! in
 pass       one batch of envs stepped together. `parallel` runs every scene in
            one pass on its own env range; `serial` runs one pass per scene with
            every env loaded with that scene.
-domain     "in_domain" (the run's `obj_set`) or "out_of_domain" (`rand_ood`).
+domain     "in_domain" (the run's `obj_set`) or "out_of_domain" (`rand_ood`);
+           env-specific start states "stacked" / "close" (see EXTRA_DOMAINS).
 unit       (domain, pass, round) — what runs, completes, resumes and merges.
 
 Round r (4 tasks, sequential, R = 6):
@@ -65,9 +66,22 @@ from envs import rng_streams
 
 VALID_MODES = ("sequential", "single")
 VALID_SCHEDULES = ("parallel", "serial")
-VALID_DOMAINS = ("in_domain", "out_of_domain")
+VALID_DOMAINS = ("in_domain", "out_of_domain")    # every env; the default selection
+# Env-specific start-state domains. An env lists the ones it implements in its
+# `EVAL_DOMAINS` attribute; the evaluator refuses a domain the env lacks.
+#   stacked  in-domain layout, then the task's target placed ON its source (the
+#            reverse stack): the policy must unstack first.   StackCubeBridge-v1
+#   close    the two objects 4.5 cm apart (centre to centre)  StackCubeBridge-v1
+EXTRA_DOMAINS = ("stacked", "close")
+KNOWN_DOMAINS = VALID_DOMAINS + EXTRA_DOMAINS
 VALID_POSE_PHASES = ("start", "end", "both")
 OOD_OBJ_SET = "rand_ood"
+# domain -> env obj_set; a domain not listed uses the run's own obj_set.
+DOMAIN_OBJ_SET = {"out_of_domain": OOD_OBJ_SET, "close": "rand_close"}
+
+
+def domain_obj_set(domain: str, run_obj_set: str) -> str:
+    return DOMAIN_OBJ_SET.get(domain, run_obj_set)
 MAX_ROUNDS_PER_SET_FOR_ALL = 24   # rounds: all refuses when a pose set is longer than this
 
 # Keys that existed in earlier drafts of the `eval:` block. Rejected with a pointer
@@ -165,9 +179,9 @@ def _parse_domains(value) -> List[str]:
         items = [str(v).strip() for v in (value or [])]
     if not items:
         raise PlanError("eval domains must not be empty")
-    bad = [d for d in items if d not in VALID_DOMAINS]
+    bad = [d for d in items if d not in KNOWN_DOMAINS]
     if bad:
-        raise PlanError(f"unknown eval domain(s) {bad}; valid: {list(VALID_DOMAINS)}")
+        raise PlanError(f"unknown eval domain(s) {bad}; valid: {list(KNOWN_DOMAINS)}")
     out = []
     for d in items:
         if d not in out:

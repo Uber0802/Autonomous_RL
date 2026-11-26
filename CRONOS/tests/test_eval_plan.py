@@ -142,6 +142,24 @@ class TestSettings(unittest.TestCase):
             with self.assertRaises(PlanError, msg=str(bad)):
                 resolve_eval_settings(object(), bad, [])
 
+    def test_env_specific_domains(self):
+        from evaluation.plan import (DOMAIN_OBJ_SET, EXTRA_DOMAINS, KNOWN_DOMAINS, OOD_OBJ_SET,
+                                     VALID_DOMAINS, domain_obj_set)
+        self.assertEqual(KNOWN_DOMAINS, VALID_DOMAINS + EXTRA_DOMAINS)
+        # accepted by the parser (the evaluator checks them against the env), order kept, deduplicated
+        s = resolve_eval_settings(self.args(), {"domains": ["stacked", "in_domain", "close", "stacked"]}, [])
+        self.assertEqual(s.domains, ["stacked", "in_domain", "close"])
+        s = resolve_eval_settings(self.args(eval_domains="in_domain,close"), {}, ["--eval-domains", "in_domain,close"])
+        self.assertEqual(s.domains, ["in_domain", "close"])
+        # the default selection is unchanged
+        self.assertEqual(resolve_eval_settings(self.args(), {}, []).domains, list(VALID_DOMAINS))
+        # obj_set per domain: only OOD and close replace the run's own
+        self.assertEqual(domain_obj_set("in_domain", "rand"), "rand")
+        self.assertEqual(domain_obj_set("stacked", "rand"), "rand")
+        self.assertEqual(domain_obj_set("out_of_domain", "rand"), OOD_OBJ_SET)
+        self.assertEqual(domain_obj_set("close", "rand"), "rand_close")
+        self.assertTrue(set(DOMAIN_OBJ_SET) <= set(KNOWN_DOMAINS))
+
     def test_removed_keys_point_to_rounds(self):
         for key in ("num_sequences", "include_training_sequence", "training_orders", "random_orders", "layout_rng"):
             with self.assertRaisesRegex(PlanError, "removed"):
@@ -529,7 +547,10 @@ class TestRecordsAndOutputs(unittest.TestCase):
         # must still fail the test.
         import importlib
         import importlib.util
-        if importlib.util.find_spec("plotting.mcnemar_pair") is None:
+        # find_spec on a submodule raises when the parent package is missing,
+        # so check the parent first.
+        if (importlib.util.find_spec("plotting") is None
+                or importlib.util.find_spec("plotting.mcnemar_pair") is None):
             self.skipTest("plotting/mcnemar_pair.py not present")
         mc = importlib.import_module("plotting.mcnemar_pair")
         plan, pd = self.plan_dict(domains=["in_domain"])

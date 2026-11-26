@@ -6,6 +6,9 @@ documents here record what changed, why things work the way they do, and what
 the experiments found.
 
 Current version: **V0.99** (early release) — see [`../version.py`](../version.py).
+The `iclr_release` branch adds the post-V0.99 work (StackCubeBridge-v1, eval
+start-state domains, run resume) under the same version stamp; see the first
+entry of the changelog.
 
 ## Changelog
 
@@ -41,7 +44,7 @@ same commit.
 | `main.py`, `eval_only.py`, `envs/`, `training/`, `evaluation/`, `run_paths.py`, `version.py` | yes | training and evaluation |
 | `configs/` | yes | sample experiment configs |
 | `scripts/` | yes | `train.sh`, `eval.sh`, plotting requirements |
-| `tools/` | yes | eval-shard merging, checkpoint compatibility check, rollout benchmark, live dashboard |
+| `tools/` | yes | eval-shard merging, checkpoint compatibility check, rollout benchmark, live dashboard, run watchdog, HSR detector study |
 | `tests/` | yes | CPU tests (`python -m pytest tests/ -q`) |
 | `doc/` | never (ignored) | this directory — internal documentation; the release documents itself through the top-level README |
 | `plotting/` | **not yet** (ignored) | plotting and statistics tools and their README; planned for a later release. Documents that mention `plotting/<tool>.py` refer to these. |

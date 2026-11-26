@@ -239,6 +239,19 @@ class Args:
     eval_pose_phase: str = "both"
     vla_checkpoint_interval: int = 8
     resume_from: str = ""           # path to checkpoint dir (auto-loads config + weights)
+    # Non-episodic resume (`reset_mode=none` only). A new process has no live
+    # scene, so the first episode of a resumed run calls `env.reset()` and every
+    # object is re-randomised (and that reset is counted). With --resume-scene the
+    # scene is put back where the checkpoint's last episode left it, from the
+    # prior run's `segment_pose.csv` (phase=end of the episode's last segment):
+    # every object/receptacle slot gets its recorded pose, that boundary's HSR
+    # respawn is replayed (not re-counted: the prior run already counted it),
+    # then the next task and EER apply as at any boundary. The reset is not
+    # counted. Not restored: object velocities (at rest at a boundary) and the
+    # arm (EER re-homes it at every boundary anyway).
+    resume_scene: bool = False
+    # segment_pose.csv to restore from; empty = <resume_from>/../segment_pose.csv
+    resume_scene_pose: str = ""
 
     # --- Logging ---
     wandb: bool = True
@@ -544,6 +557,18 @@ class CronosRunner:
             # Sync strategy counter so it continues from checkpoint value
             self.env.reset_strategy.reset_unsuitable_count = self.soft_reset_count
 
+        # --resume-scene: restore the prior run's scene in the first episode.
+        self._resume_scene_pending = False
+        self._resume_scene_done = False
+        if args.resume_scene:
+            if args.reset_mode != "none":
+                raise ValueError("--resume-scene needs --reset-mode none (per_episode "
+                                 "re-randomises the scene every episode anyway)")
+            if not (args.resume_from or args.vla_load_path) or args.resume_episode <= 0:
+                raise ValueError("--resume-scene needs a checkpoint with training_state.pt "
+                                 "(--resume-from .../episode_XXXX)")
+            self._resume_scene_pending = True
+
         if args.record_video:
             self.video_frames = [[] for _ in range(args.num_envs)]
 
@@ -808,6 +833,110 @@ class CronosRunner:
             prior_resets = self.hard_reset_count + self.soft_reset_count
             print(f"Checkpoint loaded: episode={self.args.resume_episode}, "
                   f"total_steps={self.prior_total_steps}, total_resets={prior_resets}")
+
+    def _restore_scene_from_pose(self, prior_episode):
+        """--resume-scene: rebuild the scene the prior run left at the end of
+        `prior_episode`, right after this run's first `env.reset()`.
+
+        Replays that episode's last segment boundary in the training-loop order:
+          1. every obj/recep slot back to its recorded `phase=end` pose (the
+             state the policy produced, recorded before that boundary's resets);
+          2. HSR on the task that segment ran — the prior run already counted
+             these respawns, so the counter is put back afterwards;
+          3. the next task (scheduler cursor restored from the checkpoint);
+          4. EER, if on.
+        Returns the observation image the first segment starts from.
+        """
+        import csv as _csv
+        from collections import defaultdict
+        from mani_skill.utils.structs.pose import Pose
+        from envs.scheduler import TaskScheduler
+
+        src = self.args.resume_scene_pose or str(
+            Path(self.args.resume_from or self.args.vla_load_path).parent / "segment_pose.csv")
+        src = Path(src)
+        if not src.exists():
+            raise FileNotFoundError(f"--resume-scene: {src} not found")
+        rows = []
+        with open(src, newline="") as f:
+            for r in _csv.DictReader(f):
+                if int(r["episode"]) == prior_episode and r["phase"] == "end":
+                    rows.append(r)
+        if not rows:
+            raise ValueError(f"--resume-scene: no phase=end rows for episode {prior_episode} in {src}")
+        last_seg = max(int(r["segment"]) for r in rows)
+        rows = [r for r in rows if int(r["segment"]) == last_seg]
+        rec_steps = int(rows[0]["total_steps"])
+        prior_steps = getattr(self, "prior_total_steps", None)
+        if prior_steps is not None and rec_steps != prior_steps:
+            raise ValueError(f"--resume-scene: {src} episode {prior_episode} segment {last_seg} "
+                             f"is at total_steps={rec_steps}, checkpoint is at {prior_steps}")
+
+        uw = self.env.env.unwrapped
+        n = self.args.num_envs
+        # the env's slot -> model layout must be the one the prior run recorded
+        sim_names = {"obj": [[uw.carrot_names[i] if i >= 0 else "" for i in ids.tolist()]
+                             for ids in uw._all_carrot_ids],
+                     "recep": [[uw.plate_names[i] if i >= 0 else "" for i in ids.tolist()]
+                               for ids in uw._all_plate_ids]}
+        actors = {**uw.objs_carrot, **uw.objs_plate}
+        per_actor = defaultdict(list)
+        ran_task = [""] * n
+        for r in rows:
+            e = int(r["env"])
+            if r["actor_kind"] == "gripper":
+                ran_task[e] = r["task"]
+                continue
+            if r["model_name"] == "":
+                continue                                # hidden slot
+            want = sim_names[r["actor_kind"]][int(r["slot"])][e]
+            if want != r["model_name"]:
+                raise ValueError(f"--resume-scene: env {e} {r['actor_kind']} slot {r['slot']} is "
+                                 f"{want!r} in the sim but {r['model_name']!r} in {src}")
+            per_actor[r["model_name"]].append(r)
+
+        # 1. recorded poses, one masked set_pose per actor (envs in order)
+        dev = self.device
+        for name, ga in per_actor.items():
+            ga.sort(key=lambda r: int(r["env"]))
+            ids = [int(r["env"]) for r in ga]
+            if len(set(ids)) != len(ids):
+                raise ValueError(f"--resume-scene: {name} twice in one env in {src}")
+            p = torch.tensor([[float(r[k]) for k in ("px", "py", "pz")] for r in ga],
+                             dtype=torch.float32, device=dev)
+            q = torch.tensor([[float(r[k]) for k in ("qw", "qx", "qy", "qz")] for r in ga],
+                             dtype=torch.float32, device=dev)
+            actor = actors[name]
+            prev = actor.scene._reset_mask.clone()
+            actor.scene._reset_mask[:] = False
+            actor.scene._reset_mask[torch.as_tensor(ids, device=actor.scene._reset_mask.device)] = True
+            actor.set_pose(Pose.create_from_pq(p=p, q=q))
+            actor.scene._reset_mask = prev
+        uw.scene._gpu_apply_all()
+        uw.scene._gpu_fetch_all()
+
+        # 2. that boundary's HSR, judged on the task the last segment ran
+        n_hsr = 0
+        if self.args.reset_unsuitable:
+            pairs = [TaskScheduler._extract_obj_recep(t) for t in ran_task]
+            if any(o is None for o, _ in pairs):
+                raise ValueError(f"--resume-scene: unparsable task in {src}: {ran_task[:4]}")
+            self.env.set_task([o for o, _ in pairs], [rc for _, rc in pairs])
+            uw.get_info()                     # evaluate(): detector reads these positions
+            before = self.env.reset_strategy.reset_unsuitable_count
+            self.env.reset_unsuitable_envs(respawn_ids=self._scene_ids(
+                None, "respawn", episode=prior_episode, segment=last_seg))
+            n_hsr = self.env.reset_strategy.reset_unsuitable_count - before
+            self.env.reset_strategy.reset_unsuitable_count = before
+
+        # 3. next task, 4. EER
+        objs, receps = self.scheduler.get_next_tasks()
+        self.env.set_task(objs, receps)
+        obs = self.env.reset_robot() if self.args.reset_robot else self.env.get_obs_image()
+        print(f"[RESUME-SCENE] restored {len(per_actor)} actors x envs from {src} "
+              f"(episode {prior_episode}, segment {last_seg}, total_steps {rec_steps}); "
+              f"replayed HSR respawned {n_hsr} envs (not counted)")
+        return obs
 
     @staticmethod
     def _cli_provided(field_name):
@@ -1231,6 +1360,11 @@ class CronosRunner:
         else:
             obs, instruct, _ = self.env.reset(
                 layout_ids=self._scene_ids(self.args.obj_set, "episode", episode=episode))
+            if getattr(self, "_resume_scene_pending", False):
+                self._resume_scene_pending = False
+                obs = self._restore_scene_from_pose(episode - 1)
+                instruct = self.env.get_language_instructions()
+                self._resume_scene_done = True
         self.buffer.warmup(obs, instruct)
 
         # Start of segment 1 — recorded here because this is AFTER the episode's
@@ -1633,8 +1767,10 @@ class CronosRunner:
                 episode_base_steps=episode_base_steps,
                 episode_base_resets=episode_base_resets,
             )
-            # Only count hard resets when env.reset() actually fires
-            if self.args.reset_mode != "none" or iteration == start_episode:
+            # Only count hard resets when env.reset() actually fires — and not
+            # when --resume-scene put the prior run's scene back right after it.
+            restored = iteration == start_episode and self._resume_scene_done
+            if self.args.reset_mode != "none" or (iteration == start_episode and not restored):
                 self.hard_reset_count += self.args.num_envs
             total_resets = self.hard_reset_count + self.soft_reset_count
             print(f"Episode {episode}: total_steps={total_steps}, total_resets={total_resets}")

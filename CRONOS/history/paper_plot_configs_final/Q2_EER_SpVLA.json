@@ -1,0 +1,80 @@
+{
+  "_comment": [
+    "Q2 有無 EER（T=320 / T=2560）的 eval SR、rollout SR、segment 起始位置，SpatialVLA",
+    "由 history/paper_plot_configs/Q2.json 轉成（2026-11-13 版），路徑改指 CRONOS_database/V2_exp"
+  ],
+  "name": "Q2_EER_SpVLA",
+  "out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS/fig_final/Q2",
+  "smoothing_window": 5,
+  "actor_kind": "obj,recep",
+  "legend": {
+    "fontsize": 24
+  },
+  "axis": {
+    "label_fontsize": 24,
+    "tick_fontsize": 12
+  },
+  "aspect_ratio": "2:1",
+  "sr_ylim": {
+    "in_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.85
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.85
+      }
+    },
+    "out_of_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.7
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.7
+      }
+    }
+  },
+  "rollout_style": "gradient",
+  "rollout_figsize": [
+    8.0,
+    2.8
+  ],
+  "rollout_ylim": {
+    "lower": 0.0,
+    "upper": null
+  },
+  "groups": [
+    {
+      "label": "T=320 w\\o EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/noEER/seed0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/noEER/seed1"
+      ]
+    },
+    {
+      "label": "T=320 w\\   EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/base/seed0/run-20260618_024221-hx0auaz4/glob",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/base/seed1/run-20260716_142950-kswafd2b/glob"
+      ]
+    },
+    {
+      "label": "T=2560 w\\o EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noEER/seed0/p0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noEER/seed1/p0"
+      ]
+    },
+    {
+      "label": "T=2560 w\\   EER",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed0/p0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/base/seed1/p0"
+      ]
+    }
+  ],
+  "phase": "start"
+}

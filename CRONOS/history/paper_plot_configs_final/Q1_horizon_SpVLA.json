@@ -1,0 +1,69 @@
+{
+  "_comment": [
+    "Q1 訓練長度 T=80/320/2560（無 EER）的 eval SR，SpatialVLA",
+    "由 history/paper_plot_configs/Q1_SpVLA.json 轉成（2026-11-13 版），路徑改指 CRONOS_database/V2_exp"
+  ],
+  "name": "Q1_horizon_SpVLA",
+  "out_dir": "/mnt/scratch/AutoRL_Dian/CRONOS/fig_final/Q1",
+  "caption": {
+    "text": "SpatialVLA",
+    "fontsize": 40,
+    "position": "top"
+  },
+  "smoothing_window": 5,
+  "step_range": "0:655360",
+  "actor_kind": "obj,recep",
+  "legend": {
+    "fontsize": 24
+  },
+  "axis": {
+    "label_fontsize": 24,
+    "tick_fontsize": 18
+  },
+  "aspect_ratio": "2:1",
+  "sr_ylim": {
+    "in_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.7
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.7
+      }
+    },
+    "out_of_domain": {
+      "total_steps": {
+        "lower": 0.0,
+        "upper": 0.6
+      },
+      "total_resets": {
+        "lower": 0.0,
+        "upper": 0.6
+      }
+    }
+  },
+  "groups": [
+    {
+      "label": "T=80",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T80/noEER/seed0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T80/noEER/seed1"
+      ]
+    },
+    {
+      "label": "T=320",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/noEER/seed0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T320/noEER/seed1"
+      ]
+    },
+    {
+      "label": "T=2560",
+      "runs": [
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noEER/seed0/p0",
+        "/mnt/scratch/CRONOS_database/V2_exp/SpVLA/T2560/noEER/seed1/p0"
+      ]
+    }
+  ]
+}
