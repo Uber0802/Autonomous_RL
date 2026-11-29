@@ -1,6 +1,6 @@
 # CRONOS_Reb — StackCubeBridge-v1 results
 
-Generated 2026-11-18 21:51 by `tools/reb_results.py` from the standalone evals
+Generated 2026-11-18 21:51 by `history/stack_cube_rebuttal/reb_results.py` from the standalone evals
 under `/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval`. Re-run the script as more evals finish.
 
 ## Setup

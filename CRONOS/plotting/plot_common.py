@@ -2,8 +2,7 @@
 
 One JSON describes several experiment groups; each group holds several runs, and
 a run may itself be a **resume chain** — a list of run dirs that are stitched
-into a single continuous series. Same shape as `plotting/configs/plot_config.json`'s
-`csv_paths`, so the two config styles stay recognisable.
+into a single continuous series.
 
     {
       "out_dir": "reports/figures/2026-08-26",
@@ -47,13 +46,15 @@ _PLOT_PY_TOP_KEYS = {
     "figsize", "eval_kinds", "x_axes", "horizon_lines", "legend",
     "axis", "sr_ylim", "aspect_ratio", "caption",
 }
-_PLOT_PY_GROUP_KEYS = {"color", "cronos_group_filter", "task_filter"}
+_PLOT_PY_GROUP_KEYS = {"cronos_group_filter", "task_filter"}
+# Group keys every tool reads: `color` (any matplotlib colour) fixes the
+# group's colour; groups that share a `family` share one hue, light to dark
+# in config order (e.g. two models, each at two settings).
+_GROUP_STYLE_KEYS = {"color", "family"}
 
-# Tool options that may be set in the config instead of on the command line, so
-# a comparison is reproducible from one file. Each is the snake_case form of the
-# matching CLI flag, and the CLI always wins when both are given. Keys a given
-# tool does not understand are simply ignored, exactly like the eval-SR keys
-# above — one config can carry settings for all three tools.
+# Tool options that may be set in the config instead of on the command line
+# (snake_case of the CLI flag; the CLI wins). A tool ignores the keys it does
+# not use, so one config can carry settings for every tool.
 TOOL_OPTION_KEYS = {
     # plot_segment_positions.py
     "actor_kind", "phase", "workspace_scale", "step_range", "density",
@@ -66,7 +67,9 @@ TOOL_OPTION_KEYS = {
     "direction", "by", "metric", "smooth", "per_group", "reset_split",
     "rollout_style", "rollout_figsize", "rollout_ylim", "rollout_axis",
     # plot_sequence_eval.py
-    "seq_kind",
+    "seq_kind", "cluster_by",
+    # plot_eval_domains.py
+    "domains", "domain_labels",
 }
 
 
@@ -76,6 +79,8 @@ class Group:
     # One entry per series; each entry is the ordered list of run dirs that make
     # up that series (length 1 for a run that was not resumed).
     chains: List[List[Path]] = field(default_factory=list)
+    color: Optional[str] = None
+    family: Optional[str] = None
 
 
 @dataclass
@@ -95,21 +100,9 @@ class PlotConfig:
 
 
 def resolve_out_dir(raw_value, config_path) -> Path:
-    """Where a config's outputs go — one rule for every plot tool.
-
-    - set        -> resolved to an absolute path, so the result does not depend
-                    on the directory the tool happened to be launched from.
-    - empty/absent -> **next to the config file**, not the CWD. The eval-SR
-                    tool used `Path("").resolve()`, i.e. the CWD, and the
-                    shipped `plot_config.json` ships `"out_dir": ""` — so
-                    figures landed wherever the shell was, which is neither
-                    predictable nor discoverable. The config's own directory is
-                    both.
-
-    Every caller writes `<out_dir>/<name>_*`, so all three tools' figures for
-    one comparison land together and several configs can share one directory
-    without colliding.
-    """
+    """Where a config's outputs go: `out_dir` resolved to an absolute path, or,
+    when it is empty or absent, the directory of the config file. Every tool
+    writes `<out_dir>/<name>_*`."""
     config_path = Path(config_path)
     if raw_value:
         return Path(raw_value).expanduser().resolve()
@@ -139,7 +132,8 @@ def load_plot_config(path) -> PlotConfig:
     for i, g in enumerate(raw.get("groups", [])):
         if not isinstance(g, dict):
             raise ValueError(f"groups[{i}] must be an object")
-        g_unknown = set(g) - {"label", "runs", "csv_paths"} - _PLOT_PY_GROUP_KEYS
+        g_unknown = (set(g) - {"label", "runs", "csv_paths"} - _PLOT_PY_GROUP_KEYS
+                     - _GROUP_STYLE_KEYS)
         if g_unknown:
             raise ValueError(f"groups[{i}] has unknown keys: {sorted(g_unknown)}")
         label = g.get("label") or f"group_{i}"
@@ -147,11 +141,8 @@ def load_plot_config(path) -> PlotConfig:
             raise ValueError(
                 f"groups[{i}] ('{label}') sets both `runs` and `csv_paths`; use "
                 f"one (prefer `runs`, which points at the glob dir)")
-        # `csv_paths` is `plot_eval_success.py`'s original spelling: paths to
-        # individual `eval_success.csv` files. A CSV only names one of the three
-        # files these tools read, so it is resolved back to its containing glob
-        # dir — which is what `runs` states directly, and why `runs` is the
-        # preferred form.
+        # `csv_paths` entries are paths to `eval_success.csv` files; each is
+        # resolved to its glob dir, which is what `runs` names directly.
         key = "runs" if "runs" in g else "csv_paths"
         to_dir = (lambda s: Path(s)) if key == "runs" else (lambda s: Path(s).parent)
         entries = g.get(key, [])
@@ -169,7 +160,9 @@ def load_plot_config(path) -> PlotConfig:
                 raise ValueError(
                     f"groups[{i}].{key}[{j}] must be a path string or a list of "
                     f"them (a resume chain), got {type(entry).__name__}")
-        groups.append(Group(label=label, chains=chains))
+        groups.append(Group(label=label, chains=chains,
+                            color=g.get("color") or None,
+                            family=g.get("family") or None))
 
     if not groups:
         raise ValueError("config has no groups")
@@ -183,9 +176,8 @@ def concat_chain(frames: List[pd.DataFrame], x_col: str = "total_steps") -> pd.D
     """Stitch a resume chain into one series.
 
     A resumed run restates the parent's counters, so the child's x values can
-    overlap the parent's. At the seam the CHILD wins — it is the run that
-    actually produced those steps under the resumed configuration. Same rule
-    `plot_eval_success.py` applies to its `csv_paths` chains.
+    overlap the parent's. At the seam the child wins: it is the run that
+    produced those steps.
     """
     frames = [f for f in frames if f is not None and len(f)]
     if not frames:
@@ -210,42 +202,172 @@ def default_colors(n: int):
 
 
 # ---------------------------------------------------------------------------
-# Shared look for the two success-rate figures
+# One look for every figure
+# ---------------------------------------------------------------------------
+#
+# Applied when this module is imported, so every tool draws with the same
+# typeface, open axes (no top / right spine), framed legend and resolution.
+# Type sizes are the `*_PT` constants below; axis titles are sentence case
+# (`METRIC_AXIS_LABEL`, `X_LABEL`).
+
+SAVE_DPI = 200
+STYLE_RC = {
+    "font.family": "sans-serif",
+    "font.sans-serif": ["DejaVu Sans", "Arial", "Helvetica"],
+    "mathtext.fontset": "dejavusans",
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.axisbelow": True,
+    "legend.frameon": True,
+    "legend.framealpha": 0.9,
+    "legend.edgecolor": "0.8",
+    "legend.fancybox": True,
+    "savefig.dpi": SAVE_DPI,
+}
+
+
+def apply_style() -> None:
+    import matplotlib
+    matplotlib.rcParams.update(STYLE_RC)
+
+
+apply_style()
+
+
+def _shades(base, n: int):
+    """`n` shades of one hue, light to dark; a single member keeps the hue."""
+    from matplotlib.colors import to_rgb
+    r, g, b = to_rgb(base)
+    if n <= 1:
+        return [(r, g, b)]
+    out = []
+    for i in range(n):
+        f = 0.5 - 0.65 * i / (n - 1)          # +0.5 (lighter) ... -0.15 (darker)
+        if f >= 0:
+            out.append((r + (1 - r) * f, g + (1 - g) * f, b + (1 - b) * f))
+        else:
+            out.append((r * (1 + f), g * (1 + f), b * (1 + f)))
+    return out
+
+
+def group_colors(groups, *, shade_families: bool = True) -> dict:
+    """label -> colour for `groups` (config order), the same in every tool.
+
+    A group's own `color` wins. Groups that share a `family` share one hue,
+    shaded light to dark in config order (`shade_families=False`: every member
+    gets the family's plain hue, for figures that shade by something else).
+    Every other group, and every family, takes the next hue of the default
+    palette.
+    """
+    groups = list(groups)
+    families = {}
+    for g in groups:
+        if getattr(g, "family", None) and not getattr(g, "color", None):
+            families.setdefault(g.family, []).append(g.label)
+    n_hues = len(families) + sum(1 for g in groups
+                                 if not getattr(g, "color", None)
+                                 and not getattr(g, "family", None))
+    hues = iter(default_colors(max(1, n_hues)))
+    family_shades, out = {}, {}
+    for g in groups:
+        if getattr(g, "color", None):
+            out[g.label] = g.color
+        elif getattr(g, "family", None):
+            if g.family not in family_shades:
+                members, hue = families[g.family], next(hues)
+                shades = _shades(hue, len(members)) if shade_families else [hue] * len(members)
+                family_shades[g.family] = dict(zip(members, shades))
+            out[g.label] = family_shades[g.family][g.label]
+        else:
+            out[g.label] = next(hues)
+    return out
+
+
+def save_figure(fig, out_path) -> Path:
+    """Write `fig` to `out_path` at `SAVE_DPI` and close it. No title is added:
+    figures are captioned where they are used, and the filename names them."""
+    import matplotlib.pyplot as plt
+    fig.tight_layout()
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
+# ---------------------------------------------------------------------------
+# One command line for every tool
+# ---------------------------------------------------------------------------
+#
+# Every tool takes `--config <json>` (several groups of runs) or `--run-dir
+# <glob dir>` (one run), and writes `<out_dir>/<name>_<figure>.png`.
+
+
+def add_output_args(parser) -> None:
+    parser.add_argument("--out-dir", default=None,
+                        help="where the outputs go (default: the config's out_dir, "
+                             "or the run dir)")
+    parser.add_argument("--name", default=None,
+                        help="filename prefix (default: the config's name, or the "
+                             "tool's own for a single run)")
+
+
+def apply_output_args(cfg: "PlotConfig", args) -> "PlotConfig":
+    """`--out-dir` / `--name` override the config's."""
+    if getattr(args, "out_dir", None):
+        cfg.out_dir = Path(args.out_dir).expanduser().resolve()
+    if getattr(args, "name", None):
+        cfg.name = args.name
+    return cfg
+
+
+def bar_axes(ax, *, y_label: str, x_label=None, tick_pt=None) -> None:
+    """Axis dressing shared by the bar charts: rate on y from 0 to 1, a faint
+    horizontal grid, the common type sizes and box shape."""
+    if x_label:
+        ax.set_xlabel(x_label, fontsize=AXIS_LABEL_PT)
+    ax.set_ylabel(y_label, fontsize=AXIS_LABEL_PT)
+    ax.tick_params(labelsize=TICK_LABEL_PT)
+    if tick_pt is not None:
+        ax.tick_params(axis="x", labelsize=tick_pt)
+    ax.set_ylim(0.0, 1.02)
+    ax.grid(axis="y", alpha=CURVE_GRID_ALPHA, zorder=0)
+    ax.set_axisbelow(True)
+
+
+def bar_legend(ax, handles=None, *, outside: bool = False, steps: int = -1) -> None:
+    """The bar charts' legend: inside the upper right corner, or beside the
+    box when the bars reach into that corner."""
+    kw = {"fontsize": legend_pt(steps)}
+    if handles is not None:
+        kw["handles"] = handles
+    if outside:
+        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0, **kw)
+    else:
+        ax.legend(loc="upper right", **kw)
+
+
+# ---------------------------------------------------------------------------
+# Shared look of the success-rate figures
 # ---------------------------------------------------------------------------
 #
 # `plot_eval_success.py` (eval SR) and `plot_rollout_success.py` (rollout SR)
-# measure the same quantity on the same x axis, one at eval points and one at
-# segment boundaries, so they are read side by side and must be drawn to the
-# same parameters. These are `plot_rollout_success.py`'s, which is the version
-# both now use; the one thing added on top is that every curve is extended back
-# to the origin (see `prepend_origin`).
+# measure the same quantity on the same x axis, so they are drawn to the same
+# parameters, and every curve is extended back to the origin (`prepend_origin`).
 
-# ---------------------------------------------------------------------------
-# Legend type size — ONE knob for every figure in plotting/
-# ---------------------------------------------------------------------------
-#
-# Every legend in every tool is written as `legend_pt(n)`, n notches below this
-# base, so raising `LEGEND_PT` grows all of them together and keeps their
-# relative sizes: the main curve legends sit at the base, legends inside a
-# crowded panel or a small grid subplot sit one to three notches under it.
-# Change this number and re-run the tools; nothing else needs touching.
-# Axis dressing: one notch up from matplotlib's 10pt defaults, so the units
-# stay readable when a figure is shrunk into a column.
-# What a metric is called on an axis. Every tool draws the same quantity —
-# the fraction of trials that succeeded — so it reads the same everywhere,
-# `success_chained` included: the chaining is the figure's subject, not a
-# different unit.
+# What a metric is called on an axis. `success_chained` reads as a success
+# rate too: the chaining is the figure's subject, not a different unit.
 METRIC_AXIS_LABEL = {
-    "success": "success rate",
-    "success_chained": "success rate",
-    "grasp": "grasp rate",
-    "obj_grasped": "object-grasped rate",
+    "success": "Success rate",
+    "success_chained": "Success rate",
+    "grasp": "Grasp rate",
+    "obj_grasped": "Object-grasped rate",
 }
 
 
 def metric_axis_label(metric: str) -> str:
     """The axis name for `metric`; unknown metrics keep their own spelling."""
-    return METRIC_AXIS_LABEL.get(metric, str(metric).replace("_", " "))
+    return METRIC_AXIS_LABEL.get(metric, str(metric).replace("_", " ").capitalize())
 
 
 AXIS_LABEL_PT = 18
@@ -260,15 +382,13 @@ def legend_pt(steps: int = 0) -> int:
 
 
 CURVE_FIGSIZE = (8.0, 6.0)
-CURVE_DPI = 120
+CURVE_DPI = SAVE_DPI
 # The clipping range for the ±std bands. Not the axes limit: that is fitted to
 # the data by `curve_ylim` below, so a run that never passes 0.2 is not drawn as
 # a flat line along the bottom fifth of an empty panel.
 CURVE_YLIM = (-0.02, 1.02)
-# Fitted upper bound = the highest plotted value (band tops included) plus
-# `HEADROOM` of it, rounded up to a whole `STEP` so the ticks stay round, and
-# never below `MIN_TOP` — zooming in past a quarter of the range makes a low
-# curve look like a high one, which is the opposite of the point.
+# Fitted upper bound = the highest plotted value plus `HEADROOM` of it, rounded
+# up to a whole `STEP` and never below `MIN_TOP`.
 CURVE_Y_HEADROOM = 0.30
 CURVE_Y_STEP = 0.05
 CURVE_Y_MIN_TOP = 0.25
@@ -278,36 +398,27 @@ CURVE_GRID_ALPHA = 0.3
 # Placement only — the type size comes from `legend_pt` via `curve_legend`.
 CURVE_LEGEND = {"loc": "upper left"}
 # ...unless the legend is put OUTSIDE the box, which is the only placement that
-# cannot cover a curve. `bbox_inches="tight"` in `save_curve_figure` grows the
+# cannot cover a curve. `bbox_inches="tight"` in `save_figure` grows the
 # saved image to include it, so nothing is clipped.
 CURVE_LEGEND_OUTSIDE = {"loc": "upper left", "bbox_to_anchor": (1.02, 1.0),
                         "borderaxespad": 0.0}
-# A legend is only readable while it stays out of the curve's way: a
-# reset-split panel can carry ten entries, and ten full-size lines reach halfway
-# down a panel whose y bound is now fitted to the data. So past a few entries
-# the type steps back down — `(at most this many entries, notches below
-# LEGEND_PT)`, with anything longer three notches down.
+# Legend type size by entry count: `(at most this many entries, notches below
+# LEGEND_PT)`; anything longer is three notches down.
 CURVE_LEGEND_STEPS = ((6, 0), (10, -2))
-# The plot box's height:width ratio is forced rather than left to `figsize`:
-# the figure's own margins depend on how wide the tick labels come out, so a
-# 4:3 `figsize` gives a visibly non-4:3 box, and a different x range changes it
-# again. These are the two shapes every curve figure comes in — landscape 4:3
-# by default, 16:9 where the x range is the point.
+# The plot box's height:width ratio is set explicitly, because the figure's
+# margins depend on the tick labels: 4:3 by default, 16:9 for curves read
+# along a long x range.
 CURVE_BOX_ASPECT = 3 / 4
-# The rollout-success curves run over millions of environment steps and are
-# read left-to-right — where the resets fall, how each inter-reset piece rises
-# and drops. 4:3 squeezes the sixteen pieces of a T2560 run together; 16:9
-# gives them room.
 FLAT_FIGSIZE = (12.0, 7.0)
 FLAT_BOX_ASPECT = 9 / 16
 
 # The one axis-label vocabulary every curve tool uses. Steps are shown in
 # millions (`steps_in_millions`) rather than with a "1e6" offset in the corner.
 X_LABEL = {
-    "total_steps": "environment steps (M)",
-    "total_resets": "number of resets",
-    "segment": "segment index (80 steps each)",
-    "episode": "episode",
+    "total_steps": "Environment steps (M)",
+    "total_resets": "Number of resets",
+    "segment": "Segment index (80 steps each)",
+    "episode": "Episode",
 }
 
 
@@ -393,18 +504,13 @@ def starts_at_origin(x, step=None) -> bool:
 def prepend_origin(x, mean, std=None, step=None):
     """Extend a curve back to (0, 0).
 
-    Both figures start from an untrained policy, so the origin is a measured
-    fact and not an extrapolation — but neither file records it. `eval_success.
-    csv`'s first row is the first eval round and `rollout_success.csv`'s is the
-    first 80-step boundary, so a curve drawn from the data alone begins hanging
-    in mid-air at whatever success rate that first point happened to hit, and
-    two runs whose first point sits at different x are not comparable at the
-    left edge. Anchoring at (0, 0) makes the left edge mean the same thing in
-    every panel of both tools.
+    Both figures start from an untrained policy, so the origin is not an
+    extrapolation, but neither file records it: `eval_success.csv` starts at the
+    first eval round and `rollout_success.csv` at the first 80-step boundary.
+    Anchoring at (0, 0) makes the left edge mean the same thing in every figure.
 
     Nothing is prepended when the series already starts at or before 0, or
-    when its beginning is missing (see `starts_at_origin`): the curve then
-    starts at its first real point instead of being joined to the origin.
+    when its beginning is missing (see `starts_at_origin`).
     `step` overrides the spacing estimated from `x` (scalar, or per point).
     """
     import numpy as np
@@ -505,13 +611,9 @@ def axes_peak(ax) -> float:
 def curve_ylim(peak: float):
     """`(bottom, top)` for a success axis whose data tops out at `peak`.
 
-    A success rate is bounded at 1, but a run that never clears 0.2 spends four
-    fifths of a full-range panel on whitespace, and the shape that the figure
-    exists to show is squashed into the bottom strip. The bound is therefore
-    fitted to the data — rounded up to a whole `CURVE_Y_STEP` so the ticks stay
-    round, floored at `CURVE_Y_MIN_TOP` so a near-zero curve is not magnified
-    into a dramatic one, and padded by the same 2% of the range at both ends
-    that the old fixed `(-0.02, 1.02)` gave the unit interval.
+    The bound is fitted to the data: rounded up to a whole `CURVE_Y_STEP`,
+    floored at `CURVE_Y_MIN_TOP` so a near-zero curve is not magnified, and
+    padded by 2% of the range at both ends.
     """
     import math
     if not (peak == peak) or peak <= 0:          # NaN or nothing drawn
@@ -579,19 +681,6 @@ def style_curve_axes(ax, *, x_axis: str, y_label: str, x_max=None,
         ax.legend(handles, labels, **kw)
 
 
-def save_curve_figure(fig, out_path) -> Path:
-    """Write the figure. No suptitle: these go into documents that caption them
-    themselves, and a baked-in run name is wrong the moment the figure is
-    reused. The run identity lives in the filename."""
-    import matplotlib.pyplot as plt
-    fig.tight_layout()
-    out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=CURVE_DPI, bbox_inches="tight")
-    plt.close(fig)
-    return out_path
-
-
 def read_run_config(run_dir: Path) -> Optional[dict]:
     """Load a run's `run_config.json` (env_n / env_m / num_envs / obj_set / ...).
 
@@ -610,19 +699,12 @@ def read_run_config(run_dir: Path) -> Optional[dict]:
 # Missing / unusable input
 # ---------------------------------------------------------------------------
 #
-# The tools are pointed at whole directories of runs, and a run legitimately
-# lacks a file: an eval-only run writes no `rollout_success.csv`, a run started
-# with `--no-record-segment-pose` writes no `segment_pose.csv`, and a run that
-# is still in its first episode has files that exist but are empty. Older runs
-# additionally predate columns the current code expects.
-#
-# In `--config` mode one such run must not abort the whole figure set, so the
-# loaders raise `NoData` and every group loop catches it, warns, and moves on.
-# A tool only fails when NOTHING could be plotted — which is a configuration
-# error, not a missing file.
-#
-# The single-run paths (`--run-dir` / `--csv`) still fail loudly: there the user
-# named one specific file, so "not found" is the answer to their question.
+# A run can legitimately lack a file (an eval-only run writes no
+# `rollout_success.csv`, `--no-record-segment-pose` writes no
+# `segment_pose.csv`) or hold an empty one. In `--config` mode the loaders
+# raise `NoData`; each group loop catches it, warns and moves on, and a tool
+# fails only when nothing could be plotted. The single-run paths
+# (`--run-dir` / `--csv`) fail directly.
 
 
 class NoData(Exception):
@@ -634,13 +716,8 @@ def warn(msg: str) -> None:
 
 
 def read_table(path, *, what: str, required_cols=()) -> pd.DataFrame:
-    """Read one CSV, raising `NoData` for every "there is nothing here" case.
-
-    Covers all four in one place: the file is absent, it is zero bytes, it holds
-    only a header, or it predates a column the caller needs. Each raises with a
-    message naming the file, so the [warn] line a caller prints is enough to act
-    on without opening anything.
-    """
+    """Read one CSV, raising `NoData` when the file is absent, empty, header-only
+    or lacks a required column. The message names the file."""
     path = Path(path)
     if not path.exists():
         raise NoData(f"{path}: no {what}")
@@ -696,20 +773,14 @@ def out_variant(base, *parts: str) -> Path:
 # Reset-segmented curves (per-group figures)
 # ---------------------------------------------------------------------------
 #
-# A training curve is not one continuous experiment: at every reset the batch is
-# re-randomized, so the success rate the policy achieves *within* one inter-reset
-# stretch is a different quantity from the trend across them. Drawing the whole
-# thing as one line hides that structure — a within-stretch climb followed by a
-# drop at the reset reads as noise.
+# Every reset re-randomizes the batch, so the success rate within one
+# inter-reset stretch and the trend across stretches are different quantities.
+# The per-group figures split each curve at its own reset boundaries and give
+# each piece its own colour (a per-group figure holds one group, so the hue is
+# free to carry the reset index).
 #
-# So the per-group figures split each curve at its own reset boundaries and give
-# each piece its own colour. A per-group figure holds exactly one group and its
-# legend title names it, so the hue is not needed for group identity there and
-# is spent on the reset index instead.
-#
-# It is only worth doing when a stretch has enough points to show a shape. At
-# `segment_len = 80` an episode holds `episode_len / 80` segments, so T1280 is
-# the first horizon with a usable 16; T320's 4 and T80's 1 are not curves.
+# Only for horizons with enough segments per stretch: at `segment_len = 80`,
+# T1280 has 16; T320's 4 and T80's 1 are drawn whole.
 
 RESET_SPLIT_MIN_EPISODE_LEN = 1280
 # Independent of the horizon: HSR fires soft resets at segment boundaries, so a
@@ -719,21 +790,10 @@ RESET_SPLIT_MIN_PIECE = 4
 
 
 def piece_colors(n: int):
-    """`n` visibly distinct colours, one per reset piece.
-
-    Categorical, not a ramp through one hue. A same-hue ramp keeps the tie to
-    the group's colour in the all-group figure, but its adjacent steps differ
-    only in lightness, and past three or four pieces that is not enough to tell
-    them apart at a glance — which is the whole point of splitting the curve.
-
-    Nothing is lost by spending the hue here: a per-group figure holds exactly
-    one group, and the legend's title names it, so the hue is free to carry the
-    reset index instead. The first four entries are the maximally-separated
-    head of `tab10` (blue, orange, green, red).
-
-    Greys are left out: `SHORT_HORIZON_COLOR` marks the unsplit short-horizon
-    stretch of a curriculum chain, and a piece must not be mistaken for it.
-    """
+    """`n` visibly distinct colours, one per reset piece (categorical: the head
+    of `tab10`, blue / orange / green / red, first). Greys are left out:
+    `SHORT_HORIZON_COLOR` marks the unsplit short-horizon stretch of a
+    curriculum chain."""
     import matplotlib.pyplot as plt
     cmap = plt.get_cmap("tab10" if n <= 9 else "tab20")
     palette = [c for c in (cmap(i) for i in range(cmap.N))
@@ -761,10 +821,8 @@ def reset_pieces(resets):
     bounds = [0]
     last = r[0]
     for i in range(1, r.size):
-        # NaN (an older CSV without the column, a gap in a resume chain, or a
-        # `break_gaps` hole) is not a boundary: an unknown reset count is not
-        # evidence of a reset. Across it, the next known count is compared with
-        # the last known one.
+        # NaN (no column, a gap in a resume chain, a `break_gaps` hole) is not a
+        # boundary: the next known count is compared with the last known one.
         if not np.isfinite(r[i]):
             continue
         if np.isfinite(last) and r[i] > last:
@@ -775,12 +833,8 @@ def reset_pieces(resets):
 
 
 def piece_labels(x, resets, pieces, *, max_labelled: int = 10):
-    """Legend text per reset piece, or None for the pieces left unlabelled.
-
-    With more pieces than a legend can carry, only the first and last are
-    named — the shade ramp already says which is which, and 30 legend entries
-    would cover the panel they describe.
-    """
+    """Legend text per reset piece, or None for the pieces left unlabelled: with
+    more pieces than a legend can carry, only the first and last are named."""
     import numpy as np
     r = np.asarray(resets, dtype=float)
     names = []
@@ -841,17 +895,10 @@ def plot_reset_segmented_curve(ax, x, mean, std=None, resets=None, *,
 # The curriculum switch
 # ---------------------------------------------------------------------------
 #
-# A resume chain may change the horizon mid-curve — a T320 -> T2560 curriculum
-# (CL) is one run continued under a longer episode. That switch is a different
-# kind of event from a reset: a reset re-randomizes the batch, the switch
-# changes what the task IS, so everything left of it and everything right of it
-# were measured under different conditions. It gets the heaviest mark on the
-# figure and it is drawn whether or not the curve is split.
-#
-# Heaviest, not darkest: weight carries the distinction from the dotted reset
-# rules, so the tone can stay grey. At full black a 2pt rule is the loudest
-# thing in the panel and reads as a border cutting the figure in two rather
-# than as an event inside it.
+# A resume chain may change the horizon mid-curve (a T320 -> T2560 curriculum
+# is one run continued under a longer episode). Everything left and right of
+# that switch was measured under different conditions, so it gets the heaviest
+# rule on the figure, drawn whether or not the curve is split.
 
 HORIZON_RULE = {"color": "0.35", "linewidth": 2.2, "zorder": 2.5}
 

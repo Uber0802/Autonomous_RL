@@ -7,9 +7,8 @@ The unit of work is (domain, pass, round). Per unit:
                                                                round of the set)
   2. torch reseeded from `policy|seed|domain|round|pass`       (sampling independent of
                                                                what ran before)
-  3. for each task slot: set_task (+ begin_segment after the first), `segment_len`
-     steps, terminal success/grasp per env                     (AutoRL render_seq
-                                                               semantics)
+    3. for each task slot: set_task (+ begin_segment after the first), `segment_len`
+       steps, terminal success/grasp per env
   4. rows appended to eval_per_trial / eval_layouts / eval_segment_pose, then
      eval_status.json updated — so a crash loses at most the unit in progress.
 

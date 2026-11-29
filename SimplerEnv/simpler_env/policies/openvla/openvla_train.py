@@ -54,8 +54,7 @@ class OpenVLAPolicy:
             vh_mode="a0",
         )
 
-        # Deterministic value head init: from_pretrained uses internal HF init (not seeded);
-        # re-init explicitly so both CRONOS and AutoRL produce identical value head weights.
+        # Deterministic value head init: from_pretrained's internal init is not seeded.
         torch.manual_seed(self.args.seed)
         torch.cuda.manual_seed_all(self.args.seed)
         self.vla.value_head._init_weights()

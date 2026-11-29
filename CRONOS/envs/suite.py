@@ -3,13 +3,10 @@ import numpy as np
 from pathlib import Path
 from transforms3d.euler import euler2quat
 
-# NOTE: `mani_skill.utils.io_utils` is imported inside `TaskSuite.__init__`
-# rather than here, and the unused `torch` import was dropped, so that
-# `POSE_PRESETS` / `generate_pose_configs` can be imported without a GPU stack.
-# `plotting/plot_segment_positions.py` relies on that to rebuild the initial-pose
-# table offline; keeping one source of truth beats vendoring a copy there.
+# `mani_skill` is imported inside `TaskSuite.__init__`, so `POSE_PRESETS` and
+# `generate_pose_configs` can be imported without a GPU stack (the plotting
+# tools rebuild the initial-pose table from them).
 
-# Constants from AutoRL/RL4VLA
 CARROT_DATASET_DIR = Path(__file__).resolve().parents[2] / "ManiSkill" / "mani_skill" / "assets" / "carrot"
 
 # Standard 6×6 grid used across all environments (range [-1, 1])
@@ -85,8 +82,7 @@ def _uniform_spacing(n, d):
     return [[d if i != j else 0.0 for j in range(n)] for i in range(n)]
 
 
-# Pre-defined pose configurations matching AutoRL's environments exactly.
-# Verified: each produces identical xyz_configs as the original _generate_init_pose().
+# Pose presets, one per (objects, receptacles) shape.
 POSE_PRESETS = {
     # 3 slots: carrot(z=0.95), plate(z=0.92), extra_carrot(z=1.0)
     # Non-uniform: carrot-plate 0.07, plate-extra 0.07, carrot-extra 0.15
@@ -142,7 +138,7 @@ POSE_PRESETS = {
         grid=GRID_POS_4x4,
     ),
 
-    # --- New environment configurations ---
+    # --- Other shapes ---
 
     # 4 slots: 1 carrot(z=1.0), 3 plates(z=0.95)
     # Uniform: all pairs > 0.12
@@ -191,7 +187,7 @@ class TaskSuite:
         self.model_db_plate = io_utils.load_json(CARROT_DATASET_DIR / "more_plate" / "model_db.json")
         self.model_db_table = io_utils.load_json(CARROT_DATASET_DIR / "more_table" / "model_db.json")
 
-        # Filter plate database as in AutoRL
+        # Only the first entry of the receptacle table is used here
         only_plate_name = list(self.model_db_plate.keys())[0]
         self.model_db_plate = {k: v for k, v in self.model_db_plate.items() if k == only_plate_name}
 

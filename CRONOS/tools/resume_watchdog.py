@@ -23,7 +23,9 @@ Jobs file (`defaults` apply to every job that does not set the key itself;
     }
 
 `run_tag` must be the RUN_TAG train.sh builds for that job (it is how a live
-run is recognised); `run_out_dir` is passed as RUN_OUT_DIR.
+run is recognised); `run_out_dir` is passed as RUN_OUT_DIR and must be unique
+per job. Optional per job or in `defaults`: `eval_interval` (EVAL_INTERVAL) and
+`resume_scene` (true = RESUME_SCENE=1, for reset `noep`).
 
 Every `--interval` seconds, for each job in the JSON file:
 
@@ -101,8 +103,34 @@ def main_py_running(run_tag: str) -> bool:
     return False
 
 
-def train_sh_running(mode: str, config: str) -> bool:
-    """A live `bash scripts/train.sh <mode> ... <config> ...` by this user: covers the
+# train.sh's positional arguments and their defaults:
+#   <mode> [seed] [cuda] [reset] [config] ...
+TRAIN_SH_DEFAULTS = ("t80a", "0", "3", "normal", "configs/one_group_seq_random_2x2.yaml")
+
+
+def is_job_train_sh(argv, env, *, mode: str, seed, reset: str, config: str,
+                    run_out_dir) -> bool:
+    """Whether a process (`argv`, `env`) is the `scripts/train.sh` of this job.
+
+    A launch that set RUN_OUT_DIR (every launch of this watchdog does) is
+    matched on it, since it is unique per job. Otherwise the launch is matched
+    on mode, seed, reset and config, so two seeds of one config are told apart.
+    """
+    idx = next((i for i, a in enumerate(argv) if a.endswith("train.sh")), None)
+    if idx is None:
+        return False
+    pos = list(argv[idx + 1:])
+    arg = lambda k: pos[k] if len(pos) > k else TRAIN_SH_DEFAULTS[k]  # noqa: E731
+    if arg(0) != mode:
+        return False
+    out = env.get("RUN_OUT_DIR")
+    if out:
+        return os.path.abspath(out) == os.path.abspath(str(run_out_dir))
+    return (arg(1), arg(3), arg(4)) == (str(seed), reset, config)
+
+
+def train_sh_running(**job) -> bool:
+    """A live `bash scripts/train.sh` of this job by this user: covers the
     seconds between a launch and its main.py appearing (manual launches included)."""
     uid = os.getuid()
     for pid in os.listdir("/proc"):
@@ -111,10 +139,18 @@ def train_sh_running(mode: str, config: str) -> bool:
         try:
             if os.stat(f"/proc/{pid}").st_uid != uid:
                 continue
-            args = [a.decode(errors="replace") for a in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0") if a]
+            argv = [a.decode(errors="replace")
+                    for a in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0") if a]
         except OSError:
             continue
-        if any(a.endswith("train.sh") for a in args) and mode in args and config in args:
+        if not any(a.endswith("train.sh") for a in argv):
+            continue
+        try:
+            raw = open(f"/proc/{pid}/environ", "rb").read().decode(errors="replace")
+            env = dict(e.split("=", 1) for e in raw.split("\0") if "=" in e)
+        except OSError:
+            env = {}
+        if is_job_train_sh(argv, env, **job):
             return True
     return False
 
@@ -139,18 +175,33 @@ class Watchdog:
             with open(self.log_path, "a") as f:
                 f.write(line + "\n")
 
+    # train.sh's own defaults, for keys neither the job nor `defaults` sets
+    FALLBACK = {"seed": 0, "reset": "normal", "vla": "openvla", "eer": "on",
+                "env_id": "PickPlaceNxM-v1", "max_restarts": 5}
+
     def cfg(self, job: dict, key: str):
-        return job.get(key, self.defaults.get(key))
+        return job.get(key, self.defaults.get(key, self.FALLBACK.get(key)))
+
+    def command(self, job: dict, ckpt: Path, ckpt_ep: int):
+        """(argv, environment overrides) that relaunch `job` from `ckpt`."""
+        env = {"RESUME": str(ckpt),
+               "MAX_EPISODES": str(int(job["target_episode"]) - ckpt_ep),
+               "ENV_ID": str(self.cfg(job, "env_id")),
+               "RUN_OUT_DIR": str(job["run_out_dir"])}
+        if self.cfg(job, "eval_interval") is not None:
+            env["EVAL_INTERVAL"] = str(self.cfg(job, "eval_interval"))
+        if self.cfg(job, "resume_scene"):
+            env["RESUME_SCENE"] = "1"
+        argv = ["bash", "scripts/train.sh", job["mode"], str(self.cfg(job, "seed")),
+                str(job["gpu"]), self.cfg(job, "reset"), job["config"],
+                self.cfg(job, "vla"), self.cfg(job, "eer")]
+        return argv, env
 
     def launch(self, job: dict, ckpt: Path, ckpt_ep: int) -> None:
         name, out = job["name"], Path(job["run_out_dir"])
         remaining = int(job["target_episode"]) - ckpt_ep
-        env = dict(os.environ,
-                   RESUME=str(ckpt), MAX_EPISODES=str(remaining),
-                   ENV_ID=self.cfg(job, "env_id"), EVAL_INTERVAL=str(job["eval_interval"]),
-                   RUN_OUT_DIR=str(out))
-        argv = ["bash", "scripts/train.sh", job["mode"], str(self.cfg(job, "seed")), str(job["gpu"]),
-                self.cfg(job, "reset"), job["config"], self.cfg(job, "vla"), self.cfg(job, "eer")]
+        argv, overrides = self.command(job, ckpt, ckpt_ep)
+        env = dict(os.environ, **overrides)
         log_file = out / f"launch_{datetime.now():%m%d_%H%M%S}.log"
         self.log(f"{name}: LAUNCH gpu={job['gpu']} from {ckpt} (ep {ckpt_ep}) +{remaining} episodes "
                  f"-> {log_file}" + ("   [dry-run: not started]" if self.dry_run else ""))
@@ -176,7 +227,10 @@ class Watchdog:
                 continue
             pending = True
             child = self.children.get(name)
-            alive = (main_py_running(job["run_tag"]) or train_sh_running(job["mode"], job["config"])
+            alive = (main_py_running(job["run_tag"])
+                     or train_sh_running(mode=job["mode"], seed=self.cfg(job, "seed"),
+                                         reset=self.cfg(job, "reset"), config=job["config"],
+                                         run_out_dir=job["run_out_dir"])
                      or (child is not None and child.poll() is None))
             if alive:
                 if self.misses[name]:

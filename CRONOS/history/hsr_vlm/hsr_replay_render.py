@@ -15,8 +15,8 @@ recomputed in the sim after placement and must equal the training labels.
 
 Usage::
 
-    cd V0.93/CRONOS
-    CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2 python tools/hsr_replay_render.py \\
+    cd CRONOS
+    CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2 python history/hsr_vlm/hsr_replay_render.py \\
         --train-dir /mnt/scratch/AutoRL_Dian/CRONOS/hsr_vlm/train_v1 \\
         --out-dir /mnt/scratch/AutoRL_Dian/CRONOS/hsr_vlm/replay_v1 \\
         /mnt/scratch/AutoRL_Dian/CRONOS/HSR/wandb/run-* /mnt/scratch/AutoRL_Dian/CRONOS/noep/wandb/run-*
@@ -39,12 +39,12 @@ from collections import defaultdict
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from hsr_position_sweep import make_env_args, masked_set_pose  # noqa: E402
 
-CRONOS_DIR = Path(__file__).resolve().parents[1]
+CRONOS_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = CRONOS_DIR / "configs" / "four_group_sequential_2x2.yaml"
 
 

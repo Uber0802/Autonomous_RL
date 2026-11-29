@@ -1,8 +1,8 @@
 #!/bin/bash
 # reb_eval_all.sh — all 24 CRONOS_Reb standalone evals (12 checkpoints x 2 eval seeds), spread over GPUs.
 #
-#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/doc/reb_eval_all.sh 0 2        # queues on GPU 0 and GPU 2
-#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/doc/reb_eval_all.sh 0 2 5      # three queues
+#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/history/stack_cube_rebuttal/reb_eval_all.sh 0 2        # queues on GPU 0 and GPU 2
+#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/history/stack_cube_rebuttal/reb_eval_all.sh 0 2 5      # three queues
 #
 # Run in the training conda env (CE_SpVLA), inside tmux. Every queue walks the same job list and
 # takes the next job nobody holds (a lock dir per job), so several GPUs never run the same eval.
@@ -17,7 +17,7 @@
 # An eval that ends incomplete is retried once; after two failures it is skipped
 # (eval/.locks/<dir>.fail holds the count — delete it to retry). A lock left by a killed queue
 # (its pid no longer alive) is taken over.
-# Afterwards: cd /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS && python tools/reb_results.py
+# Afterwards: cd /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS && python history/stack_cube_rebuttal/reb_results.py
 
 set -u
 CRONOS=/mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS
@@ -107,4 +107,4 @@ queue() {                # $1 = gpu
 
 for g in "$@"; do queue "$g" & sleep 5; done
 wait
-echo "[$(ts)] all queues finished. Results: cd $CRONOS && python tools/reb_results.py"
+echo "[$(ts)] all queues finished. Results: cd $CRONOS && python history/stack_cube_rebuttal/reb_results.py"

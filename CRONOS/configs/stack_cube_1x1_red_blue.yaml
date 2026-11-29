@@ -28,7 +28,7 @@
 #
 # Reset modes: normal only (EER on or off). HSR and LSR are rejected at startup.
 
-cronos_version: V0.99
+cronos_version: V1.0
 task_order: sequential
 fan_out: true
 

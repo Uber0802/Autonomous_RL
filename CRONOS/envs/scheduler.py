@@ -6,9 +6,9 @@ Supports three ordering modes:
                         weighted by frequency in task_sequence
 - ``sequence_random``:  random permutation of unique tasks, reshuffle when exhausted
 
-M3: With ``fan_out=True`` (default, AutoRL behavior), each group's envs
-are further split into sub-groups, one per unique task in the pool. All tasks
-run simultaneously within each group. The assignment rotates each segment.
+With ``fan_out=True`` (default), each group's envs are further split into
+sub-groups, one per unique task in the pool. All tasks run simultaneously
+within each group, and the assignment rotates each segment.
 
 Each group maintains its own cursor, permutation, and last-task state via
 ``GroupState``.  The scheduler returns flat ``(objects, receptacles)`` lists
@@ -26,10 +26,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Union
 
 
-# Above this many orderings we stop materializing `itertools.permutations` and
-# switch to rejection-sampled shuffles. 8 tasks (40320 orderings) still fits
-# comfortably; 9 tasks — the `one_group_sequential_3x3` config — would be
-# 362880 tuples built just to draw 4 of them.
+# Above this many orderings, draw distinct shuffles instead of enumerating
+# every permutation.
 _PERM_MATERIALIZE_LIMIT = 50_000
 
 
@@ -40,19 +38,9 @@ def build_eval_sequences(
 ) -> List[List[str]]:
     """Build the orderings for a sequential eval.
 
-    Sequence 0 is always the training order (AutoRL ``eval_training_seq=True``);
-    sequences 1..n-1 are distinct random permutations of it.
-
-    Shared by `eval_only.py` and `main.py --eval-sequential`, which previously
-    carried two hand-rolled copies of this logic.
-
-    For pools small enough to enumerate, the draw is bit-identical to the old
-    ``random.sample(list(itertools.permutations(pool))[1:], k)`` both call sites
-    used — `itertools.permutations` yields the identity ordering first, so
-    dropping it leaves exactly the same candidate list in the same order, and
-    the same seeded `random.sample` over it picks exactly the same orderings.
-    Past runs stay reproducible. Larger pools take the rejection-sampling path
-    instead of materializing a factorial number of tuples.
+    Sequence 0 is always the training order; sequences 1..n-1 are distinct
+    random permutations of it. Small pools sample from the enumerated
+    permutations; larger pools draw distinct shuffles.
     """
     pool = list(task_pool)
     n = len(pool)
@@ -66,8 +54,6 @@ def build_eval_sequences(
 
     if total_orderings <= _PERM_MATERIALIZE_LIMIT:
         candidates = list(itertools.permutations(pool))[1:]  # drop identity
-        # `random.sample` on a seeded module-level RNG is what both call sites
-        # used; a dedicated Random(seed) draws the same values.
         sampled = rng.sample(candidates, min(k, len(candidates)))
         return [training_seq] + [list(p) for p in sampled]
 
@@ -92,10 +78,9 @@ _PADDING_WARNED = set()
 
 
 def _warn_padding(msg: str) -> None:
-    """Warn once per distinct message. Padding is unreachable for YAML configs
-    that pass V3/V23 (per-group sums and even splits); it can only trigger via
-    the flat-pool path or a CLI --num-envs that disagrees with the YAML. Eval
-    (`evaluation/plan.py::check_env_partition`) refuses to pad at all."""
+    """Warn once per distinct message. Padding only happens on the flat-pool
+    path or when --num-envs disagrees with the YAML; standalone eval refuses to
+    pad at all."""
     if msg not in _PADDING_WARNED:
         _PADDING_WARNED.add(msg)
         warnings.warn(f"[scheduler padding] {msg}", stacklevel=3)
@@ -179,7 +164,7 @@ class TaskScheduler:
         self.num_envs = num_envs
         self.fan_out = fan_out
 
-        # Flat task_pool for backward compat (union of all groups' pools)
+        # Flat task pool: the union of all groups' pools
         seen = set()
         self.task_pool: List[str] = []
         for gs in group_states:
@@ -194,10 +179,8 @@ class TaskScheduler:
         # Legacy compat
         self.current_task_idx = 0
 
-        # Generator for the random task orders (`pure_random`, `sequence_random`).
-        # Defaults to the global `random` module (legacy); training installs a
-        # dedicated one via `set_rng` so the task schedule and the scene draws
-        # never share a stream.
+        # Generator for the random task orders (`pure_random`, `sequence_random`):
+        # the global `random` module unless `set_rng` installs a dedicated one.
         self.rng = random
 
     def set_rng(self, rng: random.Random) -> None:
@@ -205,7 +188,7 @@ class TaskScheduler:
         self.rng = rng
 
     # ------------------------------------------------------------------
-    # Class methods for backward-compatible construction
+    # Construction
     # ------------------------------------------------------------------
 
     @classmethod
@@ -217,7 +200,7 @@ class TaskScheduler:
         task_filter: Optional[List[Union[int, str]]] = None,
         fan_out: bool = True,
     ) -> "TaskScheduler":
-        """Legacy constructor: single flat task pool → one group with all tasks."""
+        """Single flat task pool -> one group with all tasks."""
         if task_filter is not None:
             filtered = cls._apply_filter(task_pool, task_filter)
         else:
@@ -312,11 +295,9 @@ class TaskScheduler:
                        ) -> Tuple[List[str], List[str]]:
         """Returns (objects, receptacles) for all envs.
 
-        Each group's envs are contiguous: envs[0:group_size] = group 0, etc.
-
-        With fan_out=True (M3, AutoRL default), each group's envs are
-        further split into sub-groups, one per unique task in the pool.
-        This matches AutoRL's behavior where all tasks run simultaneously.
+        Each group's envs are contiguous: envs[0:group_size] = group 0, etc. With
+        fan_out=True each group's envs are further split into sub-groups, one per
+        unique task in the pool, so all tasks run simultaneously.
         """
         n_groups = len(self.group_states)
         if num_groups is not None:
@@ -330,7 +311,7 @@ class TaskScheduler:
             g_size = gs.num_envs
 
             if self.fan_out and len(gs.task_pool) > 1:
-                # fan out all unique tasks across sub-groups
+                # Fan out all unique tasks across sub-groups
                 n_tasks = len(gs.task_pool)
                 sub_size = g_size // n_tasks
                 offset = self._fan_out_offsets[g_idx % len(self._fan_out_offsets)]
@@ -347,7 +328,7 @@ class TaskScheduler:
                     objects.extend([objects[-1]] * remainder_in_group)
                     receptacles.extend([receptacles[-1]] * remainder_in_group)
             else:
-                # fan_out=False or single task: all envs get same task 
+                # fan_out=False or single task: all envs get the same task
                 task = self._pick_task_for_group(gs)
                 obj, recep = self._extract_obj_recep(task)
                 objects.extend([obj] * g_size)
@@ -367,15 +348,15 @@ class TaskScheduler:
         """Advance all groups' cursors by one step.
 
         With fan_out=True: rotates the sub-group assignment offset.
-        With fan_out=False: advances per-group task cursor .
+        With fan_out=False: advances the per-group task cursor.
         """
         for g_idx, gs in enumerate(self.group_states):
             if self.fan_out and len(gs.task_pool) > 1:
-                # rotate sub-group assignment
+                # Rotate the sub-group assignment
                 self._fan_out_offsets[g_idx] = (
                     self._fan_out_offsets[g_idx] + 1) % len(gs.task_pool)
             else:
-                # advance single-task cursor
+                # Advance the single-task cursor
                 if self.mode == "sequential":
                     gs.cursor = (gs.cursor + 1) % len(gs.task_sequence)
                 elif self.mode == "sequence_random":

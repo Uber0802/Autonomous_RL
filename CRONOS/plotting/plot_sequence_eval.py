@@ -1,88 +1,48 @@
-"""Sequence-eval success by task position and by task, as bars, from
+"""Sequential-eval success by task position and by task, as bars, from
 `eval_per_trial.csv`.
 
-A sequential eval round runs every task slot in a row without resetting, so the
-same task is met at position 1, 2, 3 and 4 (`task_idx` 0..3) across the round's
-orders — see `doc/eval_sequential.md` §3. This tool asks the question those
-files are laid out for: **does the success rate depend on where in the sequence
-the task sits?** — and, with the positions pooled away, the plain one next to
-it: **how often does each task succeed at all?**
+A sequential eval round runs every task of a scene in a row without resetting,
+so each task is met at position 1..n across the round's orders. Two questions:
+does the success rate depend on where in the sequence a task sits, and how
+often does each task succeed whatever its position?
 
     python plotting/plot_sequence_eval.py --run-dir <EVAL_OUT_DIR>/wandb/run-*/glob
     python plotting/plot_sequence_eval.py --config plotting/configs/plot_sequence_example.json
 
-Figures (one PNG each, never a grid — the convention of the other plot tools),
-one set per metric and round kind (`seen` = the orders training ran,
-`unseen` = the untrained ones; recorded as `training` / `random`):
+By position (x = `Task 1` … `Task n`, the position in the sequence; one bar per
+group), one set per metric and round kind (`seen` = the orders training ran,
+`unseen` = the others; recorded as `training` / `random`). `--cluster-by group`
+draws the per-domain figures as `…_by_group.png` instead, with the groups on
+the x axis and one bar per position; `both` writes both layouts:
 
     <name>_seq_position_<metric>_<kind>_in_domain.png       pooled over tasks,
     <name>_seq_position_<metric>_<kind>_out_of_domain.png   one per domain
     <name>_seq_position_<metric>_<kind>_per_task/…_<task>.png
                                                     one per task, both domains
+    <name>_seq_position.csv                         every plotted number + n_trials
 
-So the default on a two-domain eval writes **eight** pooled figures —
-{in-domain, out-of-domain} × {seen, unseen} × {success, success_chained} —
-plus the per-task folders. `--seq-kind pooled` goes back to one set per metric
-with the round kinds averaged together; naming one kind keeps only it.
+By task (x = task, positions pooled):
 
-x = position in the sequence, one bar per group at each position. A pooled
-figure holds one domain and its bars are solid; a per-task figure holds both
-domains in the same bar, aligned at the same x: **out-of-domain is the solid
-bar, in-domain the diagonally hatched bar drawn over it**, in the group's colour (the hatch a darker shade,
-so it stays visible over the solid part). In-domain usually scores higher and
-shows as hatching above the solid bar. Bars are the mean over a group's series
-(seeds); no spread is drawn or written.
+    <name>_seq_task_<metric>_<kind>.png                   both domains
+    <name>_seq_task_<metric>_<kind>_per_scene/…_<scene>.png
+    <name>_seq_task.csv                             pooled rows under scene = __all__
 
-`<name>_seq_position.csv` carries every plotted number (`metric` and `seq_kind`
-columns tell the figures apart; `seq_kind` keeps the recorded `training` /
-`random` spelling that the figures call seen / unseen), plus `n_trials`.
+Where a figure holds both domains they share a bar: out-of-domain solid,
+in-domain hatched over it. Bars are the mean over a group's series (seeds).
 
-The second series pools the positions away instead, to answer the other
-question: **how well is each task done, wherever in the round it sits?**
+Metrics (`--metric`, config `metric`; default `success success_chained`):
 
-    <name>_seq_task_<metric>_<kind>.png                   x = task, both domains
-    <name>_seq_task_<metric>_<kind>_per_scene/…_<scene>.png     with --per-scene
-
-x = task, one bar per group at each, over every trial of that task whatever its
-position — the task's overall rate in these rounds, order and all. Both domains
-share a bar exactly as the per-task position figures do: out-of-domain solid,
-in-domain hatched over it. `--per-scene` adds one figure per scene (`group` in
-`eval_per_trial.csv`, the YAML scene the env belongs to) holding that scene's
-tasks; the pooled-over-scenes figure is written either way, and is not the mean
-of the per-scene ones but the mean over their trials, so a scene with more envs
-weighs more. `<name>_seq_task.csv` carries these numbers, the pooled rows under
-`scene = __all__`.
-
-Metrics (`--metric`, config `metric`; one or several, default
-`success success_chained` — both ways of scoring a sequence):
-
-    success           each task judged on its own — the position effect
-    success_chained   cumulative AND along the round: position k succeeds only if
-                      positions 1..k all did, so once a task fails every later
-                      one counts as failed; it can only fall with position.
-                      Derived from `success` when the file predates the column.
+    success           each task judged on its own
+    success_chained   cumulative AND along the round: position k succeeds only
+                      if positions 1..k all did
     grasp, obj_grasped  latched within the task slot
 
-`--seq-kind` (config `seq_kind`) decides what happens to the round kinds:
-`each` (default) gives the **seen** rounds (`training`: the rotations training
-ran) and the **unseen** ones (`random`: untrained cycles) their own figures —
-which is what answers whether an untrained order costs more — `pooled` averages
-them into one set (the full 24-order design), and naming one kind (`seen` /
-`unseen`, or the recorded `training` / `random`) keeps only it.
+`--seq-kind` (config `seq_kind`): `each` (default) gives seen and unseen rounds
+their own figures, `pooled` averages them, and `seen` / `unseen` keeps one.
 
-The average figure pools trials, not task means: with every task at every
-position equally often (a complete design) the two are identical, and on an
-incomplete eval pooling weights each task by what was actually run.
-
-Overlapping runs: when the shards of one series both hold the same trial
-(same domain, pass, round, slot and env), the trial's value is the mean over
-the shards that ran it; a trial only one shard ran counts as that shard's
-value. Across series (seeds) every bar is likewise the mean over the series
-that ran that (task, position) — or that task, in the second series — and a
-series that did not is left out, not counted as zero.
-
-Missing input follows the other tools: in `--config` mode a run without a usable
-`eval_per_trial.csv` is warned about and skipped; `--run-dir` fails loudly.
+The pooled figures average trials, not task means. When shards of one series
+hold the same trial, its value is the mean over those shards. In `--config`
+mode a run without a usable `eval_per_trial.csv` is warned about and skipped.
 """
 
 from __future__ import annotations
@@ -101,11 +61,12 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plot_common import (AXIS_LABEL_PT, CURVE_BOX_ASPECT,  # noqa: E402
-                         CURVE_DPI, CURVE_GRID_ALPHA, Group, NoData,
-                         PlotConfig, TICK_LABEL_PT, default_colors,
+from plot_common import (CURVE_BOX_ASPECT, Group, NoData,  # noqa: E402
+                         PlotConfig, TICK_LABEL_PT, _shades, add_output_args,
+                         apply_output_args, bar_axes, bar_legend,
                          load_plot_config, metric_axis_label, out_variant,
-                         read_table, unique_slugs, warn)
+                         read_table, save_figure, unique_slugs, warn)
+from plot_common import group_colors as config_group_colors  # noqa: E402
 
 _METRICS = ("success", "success_chained", "grasp", "obj_grasped")
 _SEQ_KINDS = ("training", "random")
@@ -145,21 +106,25 @@ TASK_METRIC = "success"
 # widened and flattened for them, where the position axis (4 ticks) is not.
 TASK_FIGSIZE = (13.0, 4.8)
 TASK_BOX_ASPECT = 0.30
-TASK_X_ROTATE = 20.0
+# One scene's tasks (4 with a 2x2 scene), legend beside the box.
+SCENE_FIGSIZE = (9.5, 4.8)
+SCENE_BOX_ASPECT = 0.6
+TASK_X_ROTATE = 35.0        # the many-task figures: one leaning line per task
 
 
-def task_tick_label(task: str) -> str:
-    """`put X on Y` -> "X\nY": the object over its receptacle.
-
-    Upright two-line ticks, not one leaning line — a slanted sentence is read
-    by turning the page, and the two halves are what actually differ between
-    the tasks. Anything that does not parse is left as it is.
-    """
+def _task_parts(task: str):
     t = str(task).strip()
     if t.lower().startswith("put "):
         t = t[4:]
     obj, sep, recep = t.partition(" on ")
-    return f"{obj}\n{recep}" if sep else t
+    return (obj, recep) if sep else (t, "")
+
+
+def task_tick_line(task: str) -> str:
+    """`put X on Y` -> "X → Y" on one line, for a figure of many tasks, where
+    the ticks lean (`TASK_X_ROTATE`)."""
+    obj, recep = _task_parts(task)
+    return f"{obj} \u2192 {recep.replace('_', ' ')}" if recep else obj
 
 
 def hatch_color(color, factor: float = 0.55):
@@ -170,13 +135,8 @@ def hatch_color(color, factor: float = 0.55):
 
 
 def load_trials(run_dir: Path, *, required: bool) -> pd.DataFrame:
-    """One run's `eval_per_trial.csv`, with `eval_kind` / `seq_kind` ensured.
-
-    `eval_kind` and `seq_kind` were appended after the first ten columns; a file
-    that predates them has the domain only in `prefix`
-    (`{eval_kind}_seq{round}_task{slot}`) and no round kind, which is then
-    reported as `unknown` so `--seq-kind all` still plots it.
-    """
+    """One run's `eval_per_trial.csv`. A file without `eval_kind` / `seq_kind`
+    columns gets the domain from `prefix` and the round kind `unknown`."""
     path = Path(run_dir) / "eval_per_trial.csv"
     if required and not path.exists():
         raise FileNotFoundError(
@@ -394,10 +354,15 @@ def aggregate_group(label: str, series, metric: str, *, rates_fn, key):
     return agg.assign(series_total=len(per_series))
 
 
+def position_tick(v) -> str:
+    """Position k of a round is the k-th task the policy is given."""
+    return f"Task {int(v)}"
+
+
 def render_bars(table: pd.DataFrame, color_of: dict, out_path: Path, *,
                 metric: str, x_col: str = "position",
-                x_label: str = "position in sequence", x_rotate: float = 0.0,
-                x_tick_fmt=str, x_tick_pt: float = TICK_LABEL_PT,
+                x_label=None, x_rotate: float = 0.0,
+                x_tick_fmt=position_tick, x_tick_pt: float = TICK_LABEL_PT,
                 figsize=BAR_FIGSIZE, box_aspect: float = CURVE_BOX_ASPECT,
                 legend_outside: bool = False):
     """One bar chart: x = `x_col` (the position in the round, or the task), one
@@ -464,20 +429,12 @@ def render_bars(table: pd.DataFrame, color_of: dict, out_path: Path, *,
         # overlap, so they lean and end under their own tick.
         plt.setp(ax.get_xticklabels(), rotation=x_rotate, ha="right",
                  rotation_mode="anchor")
-    ax.set_xlabel(x_label, fontsize=AXIS_LABEL_PT)
-    ax.set_ylabel(metric_axis_label(metric), fontsize=AXIS_LABEL_PT)
-    ax.tick_params(labelsize=TICK_LABEL_PT)
-    ax.tick_params(axis="x", labelsize=x_tick_pt)
-    ax.set_ylim(*BAR_YLIM)
-    ax.grid(axis="y", alpha=CURVE_GRID_ALPHA, zorder=0)
-    ax.set_axisbelow(True)
-    # Same 4:3 box as the curve figures — `figsize` alone does not give one,
-    # since the margins depend on how wide the tick labels come out.
+    bar_axes(ax, y_label=metric_axis_label(metric), x_label=x_label, tick_pt=x_tick_pt)
     ax.set_box_aspect(box_aspect)
 
     # Two keys: colour = group (omitted for a single group, where it would label
-    # the only hue), fill = domain (omitted on a one-domain figure, whose legend
-    # title already names it — unless nothing else would be in the legend).
+    # the only hue), fill = domain (omitted on a one-domain figure — unless
+    # nothing else would be in the legend).
     from matplotlib.patches import Patch
     group_handles = ([Patch(facecolor=c, edgecolor=c, label=g)
                       for g, c in zip(groups, colors)] if len(groups) > 1 else [])
@@ -488,34 +445,57 @@ def render_bars(table: pd.DataFrame, color_of: dict, out_path: Path, *,
                       for d in domains]
     handles = group_handles + (domain_handles
                                if len(domains) > 1 or not group_handles else [])
-    # Inside the axes, upper right: success falls with position, so the right
-    # of the panel is the empty corner. `legend_outside` moves it clear of the
-    # box instead, for a panel whose bars reach the top right (a scene's four
-    # tasks). No title — the figure is named by its filename and its caption.
-    # A notch under the shared `legend_pt`: the key sits inside the panel and
-    # carries up to four group labels plus the domain fills, so the full 15pt
-    # covered the bars it sits over — but 8pt was too small to read.
-    if legend_outside:
-        ax.legend(handles=handles, loc="upper left",
-                  bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0,
-                  fontsize=SEQ_LEGEND_PT, frameon=False)
-    else:
-        ax.legend(handles=handles, loc="upper right", fontsize=SEQ_LEGEND_PT,
-                  frameon=False)
-
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=CURVE_DPI, bbox_inches="tight")
-    plt.close(fig)
-    return out_path
+    bar_legend(ax, handles, outside=legend_outside)
+    return save_figure(fig, out_path)
 
 
-def group_colors(table: pd.DataFrame, cfg: PlotConfig) -> dict:
+def render_positions_by_group(table: pd.DataFrame, hue_of: dict, out_path: Path, *,
+                              metric: str, figsize=BAR_FIGSIZE):
+    """The by-position numbers of ONE domain with the groups on the x axis:
+    each group is a cluster of bars, one per position, light to dark in the
+    group's hue — how one setting's success falls along the sequence. Every
+    group uses the same light-to-dark steps, which the grey legend names."""
+    present = set(table.dropna(subset=["mean"])["group"])
+    groups = [g for g in hue_of if g in present]
+    positions = sorted(table["position"].unique())
+    if not groups or not positions:
+        return None
+    width = 0.8 / len(positions)
+    fig, ax = plt.subplots(figsize=figsize)
+    x0 = np.arange(len(groups), dtype=float)
+    for gi, group in enumerate(groups):
+        sub = table[table["group"] == group].set_index("position").reindex(positions)
+        shades = _shades(hue_of[group], len(positions))
+        for pi, pos in enumerate(positions):
+            y = sub["mean"].iloc[pi]
+            if not np.isfinite(y):
+                continue
+            x = x0[gi] + (pi - (len(positions) - 1) / 2) * width
+            ax.bar(x, y, width=width * 0.92, color=shades[pi], linewidth=0, zorder=2)
+            if y == 0.0:        # a measured 0, marked as in `render_bars`
+                ax.plot([x], [0.0], linestyle="none", marker="_",
+                        markersize=max(4.0, 260 * width * 0.92 / len(groups)),
+                        markeredgewidth=2.4, zorder=5, clip_on=False, color=shades[pi])
+    ax.set_xticks(x0, groups)
+    if max(len(str(g)) for g in groups) * len(groups) > 48:
+        plt.setp(ax.get_xticklabels(), rotation=TASK_X_ROTATE, ha="right",
+                 rotation_mode="anchor")
+    bar_axes(ax, y_label=metric_axis_label(metric), tick_pt=TICK_LABEL_PT - 2)
+    ax.set_box_aspect(CURVE_BOX_ASPECT)
+    from matplotlib.patches import Patch
+    greys = _shades("0.45", len(positions))
+    bar_legend(ax, [Patch(facecolor=c, linewidth=0, label=position_tick(p))
+                    for p, c in zip(positions, greys)])
+    return save_figure(fig, out_path)
+
+
+def group_colors(table: pd.DataFrame, cfg: PlotConfig, *, shade_families: bool = True) -> dict:
     """group -> colour, assigned once over every group with any data, so a
     group keeps its hue in every figure even where another group is skipped.
     Both figure series carry the same groups, so both get the same map."""
-    groups = [g.label for g in cfg.groups if g.label in set(table["group"])]
-    return dict(zip(groups, default_colors(len(groups))))
+    present = set(table["group"])
+    return config_group_colors((g for g in cfg.groups if g.label in present),
+                               shade_families=shade_families)
 
 
 def figure_kinds(table: pd.DataFrame) -> list:
@@ -525,7 +505,7 @@ def figure_kinds(table: pd.DataFrame) -> list:
 
 
 def render_all(table: pd.DataFrame, cfg: PlotConfig, *, metrics,
-               per_task: bool) -> list:
+               per_task: bool, cluster_by: str = "position") -> list:
     """Every figure. Per metric and round kind (`seq_kind`):
 
         both domains in one bar, pooled     <name>_seq_position_<metric>_<kind>_both.png
@@ -538,6 +518,7 @@ def render_all(table: pd.DataFrame, cfg: PlotConfig, *, metrics,
     between figures.
     """
     color_of = group_colors(table, cfg)
+    hue_of = group_colors(table, cfg, shade_families=False)
     tasks = sorted(t for t in table["task"].unique() if t != ALL_TASKS)
     slugs = unique_slugs(tasks)
     kinds = figure_kinds(table)
@@ -561,9 +542,14 @@ def render_all(table: pd.DataFrame, cfg: PlotConfig, *, metrics,
                 dt = pooled[pooled["eval_kind"] == domain]
                 if dt.empty:
                     continue
-                written.append(render_bars(
-                    dt, color_of, cfg.out_dir / f"{stem}_{domain}.png",
-                    metric=metric))
+                if cluster_by in ("position", "both"):
+                    written.append(render_bars(
+                        dt, color_of, cfg.out_dir / f"{stem}_{domain}.png",
+                        metric=metric))
+                if cluster_by in ("group", "both"):
+                    written.append(render_positions_by_group(
+                        dt, hue_of, cfg.out_dir / f"{stem}_{domain}_by_group.png",
+                        metric=metric))
             if per_task:
                 task_dir = cfg.out_dir / f"{stem}_per_task" / f"{stem}.png"
                 for task in tasks:
@@ -658,8 +644,9 @@ def render_final_eval(table: pd.DataFrame, cfg: PlotConfig, color_of: dict, *,
         return []
     written = [render_bars(
         table, color_of, cfg.out_dir / f"{cfg.name}_final_eval_task.png",
-        metric="success", x_col="task", x_label="task",
-        x_tick_fmt=task_tick_label, x_tick_pt=TASK_TICK_PT,
+        metric="success", x_col="task", x_label=None,
+        x_tick_fmt=task_tick_line, x_tick_pt=TASK_TICK_PT,
+        x_rotate=TASK_X_ROTATE, legend_outside=True,
         figsize=TASK_FIGSIZE, box_aspect=TASK_BOX_ASPECT)]
     if per_scene:
         scenes = sorted(table["scene"].unique())
@@ -670,7 +657,9 @@ def render_final_eval(table: pd.DataFrame, cfg: PlotConfig, color_of: dict, *,
             written.append(render_bars(
                 table[table["scene"] == scene], color_of,
                 out_variant(scene_dir, slugs[scene]), metric="success",
-                x_col="task", x_label="task", x_tick_fmt=task_tick_label,
+                x_col="task", x_label=None, x_tick_fmt=task_tick_line,
+                x_tick_pt=TASK_TICK_PT, x_rotate=TASK_X_ROTATE,
+                figsize=SCENE_FIGSIZE, box_aspect=SCENE_BOX_ASPECT,
                 legend_outside=True))
     return [w for w in written if w is not None]
 
@@ -701,8 +690,9 @@ def render_task_all(table: pd.DataFrame, cfg: PlotConfig, *,
             written.append(render_bars(
                 kt[kt["scene"] == ALL_SCENES], color_of,
                 cfg.out_dir / f"{stem}.png", metric=metric,
-                x_col="task", x_label="task",
-                x_tick_fmt=task_tick_label, x_tick_pt=TASK_TICK_PT,
+                x_col="task", x_label=None,
+                x_tick_fmt=task_tick_line, x_tick_pt=TASK_TICK_PT,
+                x_rotate=TASK_X_ROTATE, legend_outside=True,
                 figsize=TASK_FIGSIZE, box_aspect=TASK_BOX_ASPECT))
             if per_scene:
                 scene_dir = cfg.out_dir / f"{stem}_per_scene" / f"{stem}.png"
@@ -711,9 +701,10 @@ def render_task_all(table: pd.DataFrame, cfg: PlotConfig, *,
                     written.append(render_bars(
                         kt[kt["scene"] == scene], color_of,
                         out_variant(scene_dir, slugs[scene]), metric=metric,
-                        x_col="task", x_label="task",
-                        x_tick_fmt=task_tick_label, x_tick_pt=TASK_TICK_PT,
-                        legend_outside=True))
+                        x_col="task", x_label=None,
+                        x_tick_fmt=task_tick_line, x_tick_pt=TASK_TICK_PT,
+                        x_rotate=TASK_X_ROTATE, figsize=SCENE_FIGSIZE,
+                        box_aspect=SCENE_BOX_ASPECT, legend_outside=True))
     return [w for w in written if w is not None]
 
 
@@ -740,7 +731,7 @@ def report_task(table: pd.DataFrame) -> None:
               f"{_DOMAIN_LABEL.get(domain, domain):<13s} {cells}", file=sys.stderr)
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(
         "plot_sequence_eval",
         description="Sequence-eval success by task position, and by task "
@@ -750,11 +741,7 @@ def main():
     src.add_argument("--run-dir", help="the eval's glob dir, holding eval_per_trial.csv")
     src.add_argument("--config", help="JSON describing several groups of eval runs "
                                       "(see plotting/plot_common.py); one bar colour per group")
-    p.add_argument("--out-dir", default=None,
-                   help="where the figures go (default: the run dir, or the "
-                        "config's out_dir)")
-    p.add_argument("--name", default=None,
-                   help="filename prefix (default: 'eval', or the config's name)")
+    add_output_args(p)
     p.add_argument("--metric", default=None, nargs="+", choices=list(_METRICS),
                    help="one or more; default: success success_chained (each "
                         "task on its own, and failed-once-failed-after)")
@@ -764,6 +751,12 @@ def main():
                         "(training) and unseen (random) orders their own "
                         "figures, 'pooled' puts them in one set, or name one "
                         "kind — 'seen'/'training' or 'unseen'/'random'")
+    p.add_argument("--cluster-by", default=None, choices=["position", "group", "both"],
+                   help="layout of the per-domain by-position figures: "
+                        "'position' (default) puts the positions on the x axis "
+                        "with one bar per group; 'group' writes "
+                        "<...>_by_group.png instead, with the groups on the x "
+                        "axis and one bar per position; 'both' writes both")
     p.add_argument("--no-per-task", dest="per_task", action="store_false",
                    help="write only the average position figure")
     p.add_argument("--no-final-eval", dest="final_eval", action="store_false",
@@ -772,7 +765,7 @@ def main():
     p.add_argument("--no-per-scene", dest="per_scene", action="store_false",
                    help="write only the pooled task figure, without the "
                         "per-scene breakdown (`group` in eval_per_trial.csv)")
-    args = p.parse_args()
+    args = p.parse_args(argv)
 
     if args.config:
         cfg = load_plot_config(args.config)
@@ -783,10 +776,10 @@ def main():
                          groups=[Group(label=run_dir.parent.name or "eval",
                                        chains=[[run_dir]])])
         required = True
-    if args.out_dir:
-        cfg.out_dir = Path(args.out_dir).expanduser().resolve()
-    if args.name:
-        cfg.name = args.name
+    apply_output_args(cfg, args)
+    cluster_by = cfg.option("cluster_by", args.cluster_by, "position")
+    if cluster_by not in ("position", "group", "both"):
+        raise SystemExit(f"cluster_by {cluster_by!r}: expected position, group or both")
     metrics = cfg.option("metric", args.metric, list(_DEFAULT_METRICS))
     if isinstance(metrics, str):
         metrics = [metrics]
@@ -827,7 +820,8 @@ def main():
                     (cfg.out_dir / f"{cfg.name}_seq_task.csv", task_table)):
         t.to_csv(path, index=False)
         print(f"[ok] wrote {path}", file=sys.stderr)
-    written = (render_all(table, cfg, metrics=metrics, per_task=args.per_task)
+    written = (render_all(table, cfg, metrics=metrics, per_task=args.per_task,
+                          cluster_by=cluster_by)
                + render_task_all(task_table, cfg, per_scene=args.per_scene))
     if args.final_eval:
         # The single-task rates the checkpoint was last measured at in

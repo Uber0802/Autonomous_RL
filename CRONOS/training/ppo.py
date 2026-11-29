@@ -19,19 +19,13 @@ def _grad_norm(params, norm_type=2.0):
 
 
 class CronosPPO:
-    """Manages PPO training for the OpenVLA / SpatialVLA agents.
+    """PPO for the OpenVLA / SpatialVLA agents: clipped surrogate, Huber value
+    loss, joint `clip_grad_norm_`, two-optimizer step.
 
-    This adds **additive, non-breaking** richer per-minibatch keys (ratio
-    mean/median/max, `approx_kl`, `clip_fraction`, value-head
-    explained-variance, per-group grad-norm logging, and the `g2_logp_gap`
-    sanity scalar). Note: the return type stays a `list` of per-minibatch
-    dicts — `train_results.extend(...)` at `main.py:774` is untouched. The
-    aggregator at the wandb.log site (`main.py:1028`) summarizes across
-    minibatches.
-
-    The PPO MATH/algorithm (clipped surrogate, Huber value loss, joint
-    `clip_grad_norm_`, two-optimizer step) is unchanged — the per-group
-    grad-norm is logging-only.
+    `train_epoch` returns a list of per-minibatch dicts (losses, ratio
+    mean/median/max, `approx_kl`, `clip_fraction`, value-head explained
+    variance, per-group grad norms, `g2_logp_gap`); `aggregate_train_results`
+    summarizes it for logging.
     """
 
     def __init__(self, args, policy):
@@ -73,10 +67,10 @@ class CronosPPO:
             surr2 = torch.clamp(ratio, 1.0 - self.clip_param, 1.0 + self.clip_param) * advantages
             policy_loss = -torch.min(surr1, surr2).mean()
 
-            # 4. Value Loss (Clipped for Stability mapped to AutoRL Unscaled Huber)
+            # 4. Value Loss (clipped, unscaled Huber)
             v_clipped = values_old + (values - values_old).clamp(-self.clip_param, self.clip_param)
 
-            # AutoRL custom huber definition: a = abs(e)<=d; b = abs(e)>d -> a*e^2/2 + b*d*(abs(e)-d/2)
+            # Huber: a = |e| <= d; b = |e| > d -> a*e^2/2 + b*d*(|e| - d/2)
             delta = 10.0
             def huber_loss(err, d):
                 a = (torch.abs(err) <= d).to(torch.float32)
@@ -97,13 +91,10 @@ class CronosPPO:
 
             loss.backward()
 
-            # Additive logging — compute BEFORE the clip+step+zero_grad block
-            # below so per-group grad-norms read the gradients actually about
-            # to be (jointly) clipped + applied. `approx_kl` follows the
-            # Schulman convention (mean(old - new)); `clip_fraction` is the
-            # fraction of minibatch ratios outside the clip band; value
-            # `explained_variance` is the standard 1 - Var(ret - val) / Var(ret)
-            #  — sampling-noise-robust on small minibatches.
+            # Logging scalars, computed before the clip + step below so the
+            # per-group grad norms are those about to be applied. `approx_kl` =
+            # mean(old - new); `clip_fraction` = share of ratios outside the clip
+            # band; value `explained_variance` = 1 - Var(ret - val) / Var(ret).
             logp_diff = (logprobs - logprobs_old).detach()
             ratio_det = ratio.detach()
             approx_kl_val = float((-logp_diff).mean().item())
@@ -117,10 +108,10 @@ class CronosPPO:
                 float(1.0 - ((returns_f - values_f).var(unbiased=False) / ret_var).item())
                 if ret_var > 0 else 0.0
             )
-            # G2 / m1: on the FIRST minibatch of an update, θ still equals the
-            # rollout θ, so `(new - old) logprob` should be ≈ 0 (bf16 noise
-            # only). Persistent non-zero g2_logp_gap[0] of either training run
-            # is a real wiring bug.
+            # On the first minibatch of an update the parameters still equal the
+            # rollout's, so the (new - old) logprob gap should be ~0 (bf16 noise
+            # only); a persistent non-zero value means the rollout and training
+            # paths differ.
             g2_logp_gap = float(logp_diff.abs().max().item())
 
             # 6. Optimization Step (Gradient Accumulation). Per-group
@@ -179,17 +170,11 @@ class CronosPPO:
 def aggregate_train_results(train_results):
     """Summarize a list of per-minibatch dicts into one dict for `wandb.log`.
 
-    Used at `main.py:1028` (the `wandb.log` site) which previously logged
-    `train_results[-1]` (the LAST minibatch only — dominated by post-step
-    drift). Aggregate over the minibatch list rebuilt per update
-    in `_run_ppo_update`.
-
-    Aggregation choice (one per key — kept Python-side, no numpy required):
-      - means         : losses, ratios, KL-style, clip fraction, expl-var,
-                        per-group grad-norms.
-      - medians       : `ratio_median` (already a median, just take median of medians).
-      - maxes         : `ratio_max`, `grad_norm` (the joint clip norm).
-      - first-mb only : `g2_logp_gap` (per plan: read from `train_results[0]`).
+      - means   : losses, ratios, KL, clip fraction, explained variance,
+                  per-group grad norms.
+      - medians : `ratio_median`.
+      - maxes   : `ratio_max`, `grad_norm` (the joint clip norm).
+      - first minibatch only : `g2_logp_gap`.
     """
     if not train_results:
         return {}

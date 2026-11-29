@@ -1,34 +1,21 @@
 """CRONOS — GRPO trainer.
 
-Port of AutoRL's `OpenVLAPPO.train_grpo_step` / `train_grpo`
-(`AutoRL/SimplerEnv/simpler_env/policies/openvla/openvla_train.py:402-449, 530-556`)
-onto CRONOS's buffer and policy interface. Deliberately mirrors
-`training/ppo.py::CronosPPO` so the two can be swapped at one call site:
-same constructor signature, same `train_epoch(buffer, log_path)` returning a
-list of per-minibatch dicts, so `aggregate_train_results` is shared unchanged.
+Mirrors `training/ppo.py::CronosPPO` so the two can be swapped at one call
+site: same constructor signature, same `train_epoch(buffer, log_path)`
+returning a list of per-minibatch dicts, so `aggregate_train_results` is
+shared.
 
-Differences from `CronosPPO`, all of them consequences of GRPO having no critic:
+Differences from `CronosPPO`, all consequences of GRPO having no critic:
 
-- No value loss. `evaluate_actions` still returns `values` (the head is baked
-  into the model class) but the loss never references them, so no gradient
+- No value loss. `evaluate_actions` still returns `values` (the head is part
+  of the model class) but the loss never references them, so no gradient
   reaches `params_vh`.
 - Only `params_vla` is clipped, only `vla_optimizer` steps. `--vla-vhlr` is
-  therefore inert under GRPO; the value head is frozen in practice even though
-  it is still nominally trainable.
+  therefore inert under GRPO.
 - The advantage comes from `buffer.compute_grpo_returns()` rather than
   `compute_gae()`, so `--buffer-gamma` / `--buffer-lambda` are also inert.
 
-**Numerical note vs AutoRL.** AutoRL's `train_grpo_step` reduces the surrogate
-with `.sum(dim=-1, keepdim=True).mean()` while its PPO step uses `.mean()`. In
-AutoRL that is not cosmetic: its buffer allocates `action_log_probs` with width
-`act_dim` (`replay_buffer.py:20`) but stores a `[B, 1]` joint log-prob into it,
-which numpy broadcasts into `act_dim` identical columns — so the `sum` inflates
-the GRPO policy loss by exactly `act_dim` (7 for OpenVLA, 3 for SpatialVLA)
-relative to PPO. CRONOS's buffer stores `action_log_probs` at width 1
-(`training/buffer.py`), so that broadcast cannot happen and `sum(dim=-1)` would
-be a no-op. This implementation uses `.mean()`, which is the intended form.
-Consequence: CRONOS GRPO losses are `act_dim` times *smaller* than AutoRL's for
-the same rollout. Compare gradient norms, not raw loss values, across the two.
+The surrogate is reduced with `.mean()`, as in the PPO step.
 """
 
 import torch
@@ -47,8 +34,7 @@ class CronosGRPO:
     def __init__(self, args, policy):
         self.args = args
         self.policy = policy
-        # Same constants as CronosPPO — AutoRL's GRPO path reuses the PPO
-        # clip/grad-norm values verbatim (`openvla_train.py:286-287`).
+        # Same constants as CronosPPO.
         self.clip_param = 0.2
         self.entropy_coef = args.alg_entropy_coef
         self.max_grad_norm = getattr(args, "vla_grad_norm", 10.0)
@@ -108,8 +94,7 @@ class CronosGRPO:
             grad_norm_val = None
             grad_norm_vla = _grad_norm(self.policy.params_vla)
             if (idx + 1) % self.gradient_accum == 0 or (idx + 1) == total_batches:
-                # params_vla only — no critic to co-clip (AutoRL:
-                # `openvla_train.py:394`).
+                # params_vla only: there is no critic to co-clip.
                 grad_norm = nn.utils.clip_grad_norm_(
                     self.policy.params_vla, self.max_grad_norm
                 )

@@ -1,23 +1,17 @@
-# Four-group config: distinct (obj, recep, background) per group.
-# Total: 4 groups × 16 envs = 64 envs, 4 unique tasks per group (2x2 fan_out → 4 envs per task).
-# Object pool: 8 distinct carrots across all groups.
-# Receptacle pool: 8 distinct plates across all groups.
-# Background pool: 4 distinct overlay+table-texture pairs (per-group `background: k`).
+# Four scenes, each with its own objects, receptacles and background.
+# 4 groups × 16 envs = 64 envs; 4 tasks per group (2 objects × 2 receptacles),
+# so fan-out gives 4 envs per task.
 #
-# Stage mesh is shared (`flat_table` default) — per-group stage geometry (sink vs flat_table)
-# requires multiple gym.make calls and is not supported yet.
-#
-# Groups A and B are bit-identical to two_group_sequential_2x2.yaml so any baseline trained
-# on that config remains comparable on its first 32 envs of this one.
+# Groups A and B are the two groups of two_group_sequential_2x2.yaml.
 
-cronos_version: V0.99
+cronos_version: V1.0
 task_order: sequential
 fan_out: true
 
 # Standalone eval (eval_only.py / scripts/eval.sh) reads this same file; training
 # ignores this block. Keys: evaluation/plan.py::EVAL_SETTING_SPEC; README "Evaluation (standalone)".
 eval:
-  mode: sequential                 # sequential (AutoRL render_seq) | single (AutoRL render; blocks run tasks side by side)
+  mode: sequential                 # sequential | single (one task slot per round; blocks run tasks side by side)
   pose_sets: 1                     # sets of start poses. One set = 6 rounds = all 24 orders (4 tasks);
                                    #   round 6 is the training round of set 1, round 12 of set 2, ...
   rounds: all                      # global round numbers: all | 3 | 3-5 | 3- | 0,6-11
@@ -36,7 +30,7 @@ eval:
   pose_phase: both                 # start | end | both
 
 groups:
-  # Group A — bit-identical to two_group_sequential_2x2.yaml group A
+  # Group A — wood table
   - name: "group_A"
     num_envs: 16
     obj: [7, 2]              # ketchup_bottle, kitchen_shovel
@@ -48,7 +42,7 @@ groups:
       - "put obj2 on recep1"
       - "put obj2 on recep2"
 
-  # Group B — bit-identical to two_group_sequential_2x2.yaml group B
+  # Group B — blue table
   - name: "group_B"
     num_envs: 16
     obj: [3, 5]              # bread, 7up_can
@@ -60,7 +54,7 @@ groups:
       - "put obj2 on recep1"
       - "put obj2 on recep2"
 
-  # Group C — produce + utensils on metallic / bowl surfaces
+  # Group C — black table
   - name: "group_C"
     num_envs: 16
     obj: [1, 13]             # carrot, banana
@@ -72,7 +66,7 @@ groups:
       - "put obj2 on recep1"
       - "put obj2 on recep2"
 
-  # Group D — packaged food + container on cooking-surface receptacles
+  # Group D — gray table
   - name: "group_D"
     num_envs: 16
     obj: [14, 4]             # hamburger, plastic_bottle

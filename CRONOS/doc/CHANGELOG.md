@@ -20,12 +20,18 @@ from V0.93c–V0.95. V0.99 is the first stamp that matches the code.
 
 ---
 
-## ICLR release — 2026-11-26 (after V0.99; version stamp still `V0.99`)
+## V1.0 — 2026-11-30 (first public code release)
 
-Everything since the V0.99 release, integrated on the `iclr_release` branch.
-`version.py` has **not** been bumped: the StackCubeBridge runs below were made
-with this code and are stamped `V0.99`. Nothing here changes the numbers of a
-`PickPlaceNxM-v1` run.
+Everything since V0.99, then a tidy-up pass for publication. **No change to the
+numbers of any run**: outside the items listed under *Changed (code)* and
+*Fixed*, the tidy-up touched comments, docstrings and documentation only,
+checked by comparing the syntax tree of every Python file before and after
+(shell scripts: their non-comment lines). The plotting tools were then given
+one style and one command line: the figures look different, the numbers do not
+(the seven CSVs of five paper configs are byte-identical before and after).
+
+**Version stamp caveat.** The StackCubeBridge-v1 runs of November 2026 were made
+with this code *before* the bump and are stamped `V0.99`.
 
 **Added**
 - `envs/stack_cube.py`: `StackCubeBridge-v1` — stack one 3 cm cube on another on the
@@ -51,20 +57,127 @@ with this code and are stamped `V0.99`. Nothing here changes the numbers of a
   object / receptacle pose from the prior run's `segment_pose.csv` (`phase=end` of
   the checkpoint episode's last segment), replays that boundary's HSR without
   counting it again, and does not count the process's initial `env.reset()`.
-  `PickPlaceNxM-v1` only. **Not yet verified end to end on a GPU in this tree.**
+  `PickPlaceNxM-v1` only. **Not verified end to end on a GPU in this tree.**
 - `tools/resume_watchdog.py`: relaunches runs that stop before their target
   episode from the newest complete checkpoint.
-- `tools/hsr_position_sweep.py`, `hsr_vlm_judge.py`, `hsr_vlm_metrics.py`: HSR
-  detector study (position rules vs a VLM's reset verdict on rendered placements).
-- `tests/test_stack_cube.py`; env-specific domain tests in `tests/test_eval_plan.py`.
+- `plotting/plot_eval_domains.py` (`plot.py domains`): success rate per evaluation
+  domain as Markdown tables, CSV and bars, from `eval_per_trial.csv`; config keys
+  `domains`, `domain_labels`. The generic form of `history/stack_cube_rebuttal/reb_results.py`
+  (verified against `doc/results/stack_cube.md`, Table 1.1, cell for cell).
+- `plotting/plot.py <figure>`: one entry point for the five released figures
+  (`eval-success`, `rollout-success`, `positions`, `sequence`, `domains`). Every
+  tool takes `--config | --run-dir`, `--out-dir`, `--name` (`plot_eval_success.py`
+  gained `--run-dir`; the rollout and position tools gained `--out-dir` /
+  `--name`, `--out` still works).
+- Plot configs: per-group `color` and `family` (members share one hue, light to
+  dark) read by every tool through `plot_common.group_colors`.
+- `plot_sequence_eval.py --cluster-by group | both` (config `cluster_by`): the
+  per-domain by-position figures with the groups on the x axis and one bar per
+  position (`group`: instead of the default layout, `both`: next to it).
+- `tools/resume_watchdog.py`: job keys `resume_scene` and optional
+  `eval_interval`; train.sh's defaults for keys a job leaves out.
+- Tests: `tests/test_stack_cube.py`, `tests/test_plotting.py`,
+  `tests/test_resume.py` (train.sh's resume arguments with a stub `python`, the
+  watchdog's checkpoint and process matching), env-specific domain tests in
+  `tests/test_eval_plan.py`.
 - Analysis tools: figure caption option and the restyled rollout figure
   (`plotting/plot_eval_success.py`, `plot_rollout_success.py`);
   `history/paper_plot_configs_final/`.
+- `history/public_release/`: how the public tree is produced from this branch
+  (see [`README.md`](README.md#repository-layout-what-is-and-is-not-released)).
+
+**Changed (code)**
+- `version.py`: `V1.0` (code and config format); `cronos_version: V1.0` in every
+  sample config.
+- `plotting/` is released, as five tools: `plot_eval_success.py`,
+  `plot_rollout_success.py`, `plot_segment_positions.py`, `plot_sequence_eval.py`,
+  `plot_eval_domains.py`, with `plot_common.py`, three example configs and the
+  README. The other tools in `plotting/` stay internal. `configs/plot_config.json`
+  (an empty template) is gone; `plot_eval_success.py` reads the same
+  `plot_runs_example.json` as the other run-based tools, and its default `name` is
+  the config's file name instead of `v04`.
+- `main.py::_refresh_trends_image`: the dated dashboard copy goes to
+  `<repo>/reports/figures/` (was the parent directory of the repository) and is
+  named after the algorithm (`<date>_PPO-trends.png`; the `P5` / `P6` name tags
+  are gone).
+- `setup.sh`: the internal stack labels `V0.1` / `V0.4` are `tf440` / `tf447`
+  (what the script prints; the pins are unchanged — all eight policy × GPU
+  combinations traced).
+- `tests/test_eval_plan.py`: the reduced-env mismatch test builds its config in a
+  temp dir instead of reading `configs/eval/`.
+- **One plot style** (`plot_common.STYLE_RC`, applied on import): sans-serif
+  type in every figure (the rollout figures were serif), no top / right spine,
+  framed legends, sentence-case axis titles (`Success rate`,
+  `Environment steps (M)`), 200 dpi. Position ticks read `Task 1` … `Task n`;
+  the many-task figures use one leaning line per task (`X → Y`) and a legend
+  beside the box, which removes the overlapping tick labels. The internal
+  tools that import `plot_common` (`plot_hsr_*`) pick the style up too.
+- **Rollout figures on the shared curve style** (`style_curve_axes`,
+  `plot_group_curve`), as the eval success curves: 8 x 6 in with a 4:3 box
+  (was a short 8 x 2.8 panel), 18 / 15 pt type, grid, 2 pt lines, the shared
+  ±std band, legend inside the box; a per-group figure draws its pieces in the
+  group's colour (was a fixed blue), with the shared rule at a horizon switch.
+  `rollout_figsize` still sets another size. `rollout_axis` sizes are plain
+  points now, not sizes at a 16-inch reference width: the configs under
+  `history/` that set a `rollout_figsize` got a `rollout_axis` holding the type
+  sizes they had before, so their short panels keep their proportions.
+  `plot_common.save_curve_figure` is gone (`save_figure`).
+
+**Changed (comments and documentation)**
+- Comments and docstrings of the released files rewritten: change history,
+  internal milestone tags, references to unreleased code and line numbers
+  removed; commented-out code removed from `envs/bridge_multi.py`. Reset modes
+  are named as in the paper (heuristic / learned scene reset).
+- Top-level README rewritten: paper terminology, a table from the paper's
+  settings to `train.sh` arguments, plotting tools, release notes and citation.
+- `plotting/README.md` rewritten for the released tools.
+
+**Moved (internal only)**
+- `configs/eval/` → `history/configs_eval_legacy/`.
+- Rebuttal material: `doc/reb_*`, `reb_eval.sh`, `tools/reb_results.py` →
+  `history/stack_cube_rebuttal/`; `doc/reb_result.md` → `doc/results/stack_cube.md`.
+- `tools/hsr_position_sweep.py`, `hsr_replay_render.py`, `hsr_vlm_judge.py`,
+  `hsr_vlm_metrics.py` → `history/hsr_vlm/`.
+- `tools/rollout_success.txt` → `history/rollout_success_style.py.txt`.
+
+**Removed**
+- The tracked `SimplerEnv/simpler_env.egg-info/` and `openvla/openvla.egg-info/`
+  (generated by `pip install -e`).
 
 **Fixed**
+- Resume (found by review; none of them changes a run that was not resumed):
+  - `scripts/train.sh`: `RESUME` on a `b` / `c` mode stopped with "CKPT not
+    found" unless `CKPT` was also set, so the watchdog could not relaunch such
+    a run. `CKPT` now defaults to `RESUME`.
+  - `main.py`: a run that ended on its episode count without reaching the step
+    ceiling, on an episode that is not a multiple of
+    `--vla-checkpoint-interval`, wrote no final checkpoint. The last episode of
+    a run is now always checkpointed. The default step ceiling was
+    `(start + max_episodes) × episode_len × num_envs`, which overshoots when an
+    earlier leg used another `episode_len` (curriculum); it is now the
+    checkpoint's `total_steps` plus this run's episodes. Same value when the
+    horizon did not change.
+  - `main.py::_restore_scene_from_pose` replayed HSR before switching to the
+    next task; the training loop switches first. Identical for the default
+    `--hsr-reset-scope per_env` (every actor of a flagged env is respawned);
+    with `per_actor` the replay respawned the previous task's actor instead of
+    the next task's. `--resume-scene` with LSR now warns that the forward /
+    reset alternation is not restored.
+  - `tools/resume_watchdog.py` recognised a live `train.sh` by mode and config
+    only, so a dead seed-1 job was taken for running while seed 0 of the same
+    config was alive. Jobs are matched on `RUN_OUT_DIR`, else on mode, seed,
+    reset and config. A job without `env_id` / `eval_interval` crashed the
+    relaunch.
+  - Not changed, recorded: with `--hsr-reset-scope per_actor` the live loop
+    flags an env from the positions of the task that just ran but respawns the
+    actor of the next task (the task is switched before HSR). The paper runs
+    use `per_env`.
 - `tests/test_eval_plan.py::test_mcnemar_pairs_every_round` raised
-  `ModuleNotFoundError` instead of skipping when `plotting/` is absent, i.e. in
-  every public checkout.
+  `ModuleNotFoundError` instead of skipping when `plotting/mcnemar_pair.py` is
+  absent, i.e. in every public checkout.
+- README training examples passed a bare config name
+  (`four_group_sequential_2x2`); `train.sh` needs the path
+  (`configs/four_group_sequential_2x2.yaml`).
 
 ---
 

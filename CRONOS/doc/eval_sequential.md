@@ -77,7 +77,7 @@ legacy index keys, per group `name, num_envs, obj, recep, table, background,
 task_sequence, eval_tasks` — is compared with the training reference. A difference
 stops eval before the model loads. For old checkpoints without a snapshot, the
 comparison is against the recorded file as it is now, and the plan says so. The
-reduced-env configs under `configs/eval/` differ in `num_envs` and need
+reduced-env configs under `history/configs_eval_legacy/` differ in `num_envs` and need
 `--allow-config-mismatch`.
 
 ### 2b. Policy settings = the training run's (OpenVLA or SpatialVLA)

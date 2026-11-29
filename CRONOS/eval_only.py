@@ -37,7 +37,7 @@ from version import __version__ as CRONOS_VERSION
 from envs.wrapper import CronosWrapper
 from envs.suite import TaskSuite
 from envs.scheduler import TaskScheduler
-import envs.bridge_multi  # Trigger environment registration
+import envs.bridge_multi  # registers PickPlaceNxM-v1
 import envs.stack_cube  # registers StackCubeBridge-v1
 from evaluation.plan import build_plan, build_scenes, checkpoint_progress, plan_fingerprint, resolve_eval_settings
 from evaluation.provenance import (check_against_training, resolve_config_path, resolve_policy_args,
@@ -48,10 +48,12 @@ from evaluation.sequential import SequentialEvaluator
 @dataclass
 class EvalArgs:
     # --- Run ---
+
     name: str = "CRONOS-Eval"
     seed: int = 0
 
     # --- Environment ---
+
     env_id: str = "PickPlaceNxM-v1"
     env_n: int = 2
     env_m: int = 2
@@ -66,12 +68,12 @@ class EvalArgs:
     scene: str = ""
 
     # --- Eval control ---
-    # Every field in this block marked [key] can also be set in the config's
-    # `eval:` block. An explicit CLI flag wins over the YAML; the YAML wins over
-    # the default shown here. See evaluation/plan.py::EVAL_SETTING_SPEC.
+    # Fields marked [key] can also be set in the config's `eval:` block:
+    # CLI flag > YAML > the default shown here (evaluation/plan.py::EVAL_SETTING_SPEC).
+
     segment_len: int = 80
-    num_eval_episode: int = 4               # legacy / unused in single+sequential modes
-    eval_mode: str = "sequential"           # [mode] sequential (AutoRL render_seq) | single (AutoRL render, blocks run tasks side by side)
+    num_eval_episode: int = 4               # unused in single and sequential modes
+    eval_mode: str = "sequential"           # [mode] sequential | single (one task slot per round, blocks run tasks side by side)
     eval_pose_sets: int = 1                 # [pose_sets] sets of start poses; each set = every cycle once (4 tasks: 6 rounds)
     eval_rounds: str = "all"                # [rounds] all | 3 | 3-5 | 3- | 0,6-11 — global round numbers
     eval_layout_slots: int = -1             # [layout_slots] start poses per order block; -1 = one per env, 1 = a single pose
@@ -92,21 +94,20 @@ class EvalArgs:
 
     # --- VLA model ---
     # policy / vla_path / vla_unnorm_key / vla_temperature_eval / vla_lora_rank are
-    # resolved per field: explicit CLI flag > the checkpoint's training run_config >
-    # the config YAML > per-policy defaults (openvla: bridge_orig, temperature 0.6;
-    # spatialvla: IPEC-COMMUNITY/spatialvla-4b-224-sft-bridge, bridge_orig/1.0.0,
-    # temperature 0.0 — as scripts/train.sh). The defaults written here only
-    # matter when a flag is passed. See evaluation/provenance.py.
-    policy: str = "openvla"                 # {"openvla", "spatialvla"} — picks the policy class
+    # resolved per field: CLI flag > the checkpoint's training run_config > the
+    # config YAML > per-policy defaults (evaluation/provenance.py).
+
+    policy: str = "openvla"                 # openvla | spatialvla
     vla_path: str = "openvla/openvla-7b"
     vla_load_path: str = ""
     vla_unnorm_key: str = "bridge_orig"
     vla_lora_rank: int = 32
     vla_temperature_eval: float = 0.6
-    action_chunk: int = 1                   # SpatialVLA chunk(K) open-loop deployment; K=1 = single-step
+    action_chunk: int = 1                   # SpatialVLA open-loop chunk length; 1 = single-step
     eval_ood: bool = True                   # legacy alias: --no-eval-ood == --eval-domains in_domain
 
     # --- Logging ---
+
     wandb: bool = False
     wandb_dir: str = ""
     record_video: bool = True               # [record_video]
@@ -114,7 +115,8 @@ class EvalArgs:
     eval_report: str = "eval_report.txt"
 
     # --- Inference ---
-    buffer_inferbatch: int = 32  # phaseO-1 attempted 32→64; reverted (parity FAIL + no speedup at fixture)
+
+    buffer_inferbatch: int = 32
 
 
 class EvalRunner:
@@ -128,15 +130,13 @@ class EvalRunner:
         random.seed(args.seed)
         torch.manual_seed(args.seed)
 
-        # Initialize WandB
         wandb_kwargs = dict(
             project="CRONOS",
             name=args.name,
             config=args.__dict__,
             mode="online" if args.wandb else "offline",
         )
-        # Create + validate BEFORE wandb.init — see run_paths.py. Without this a
-        # relative/absent --wandb-dir sends the whole eval to the system temp dir.
+        # Create and validate the root dir before wandb.init (see run_paths.py).
         wandb_root = prepare_wandb_dir(args.wandb_dir)
         if wandb_root:
             wandb_kwargs["dir"] = wandb_root
@@ -166,16 +166,12 @@ class EvalRunner:
                     for st in self.streams: st.flush()
             sys.stdout = _Tee(sys.__stdout__, log_fp)
 
-        # Device
         device_id = 0
         device_id_other = 1 if torch.cuda.device_count() > 1 else 0
         self.device = torch.device(f"cuda:{device_id}")
 
-        # Config (load BEFORE policy and env creation: a wrong or mismatched
-        # config should fail before a 7B model is loaded, and env_n/env_m/num_envs
-        # must be correct before the env is built).
-        # num_envs is authoritative from the YAML (sum of per-group num_envs);
-        # the CLI default is only a fallback when no config is provided.
+        # Config before the policy and the env: a mismatched config should fail
+        # before the model is loaded, and num_envs comes from the YAML groups.
         from envs.config import load_cronos_config
         cronos_root = Path(__file__).resolve().parent
         args.config_path, self.provenance = resolve_config_path(args.config_path, args.vla_load_path, cronos_root)
@@ -217,9 +213,7 @@ class EvalRunner:
 
         self.yaml_config = yaml_config
 
-        # Policy (no PPO needed). `--policy` picks the class; `_policy_args`
-        # passes through the same minimal namespace to either constructor —
-        # both policies expose the same rollout surface (get_action, get_action_stats).
+        # Policy only: no PPO.
         if args.policy == "openvla":
             from simpler_env.policies.openvla.openvla_train import OpenVLAPolicy as _PolicyCls
         elif args.policy == "spatialvla":
@@ -229,15 +223,11 @@ class EvalRunner:
         self.policy = _PolicyCls(self._policy_args(), device_id=device_id_other)
 
 
-        # Environment (created after config so env_n/env_m are correct)
         unnorm_state = self.policy.vla.get_action_stats(args.vla_unnorm_key)
         self.suite = TaskSuite()
-        # forward YAML `unsuitable_detector` block for parametric AABB detector.
+        # The YAML `unsuitable_detector` block, if any.
         det_cfg = getattr(yaml_config, "unsuitable_detector", None) if yaml_config else None
-        # SpatialVLA path: pass `processor.action_tokenizer` so the wrapper's
-        # `_process_action` decodes the 3-id [B, 3] output into a 7-DoF action
-        # before the shared q01/q99 unnorm. OpenVLA leaves it `None` and the
-        # wrapper uses the legacy `bin_centers` path.
+        # SpatialVLA passes its action tokenizer; OpenVLA is decoded by the wrapper.
         action_tokenizer = (self.policy.processor.action_tokenizer
                             if args.policy == "spatialvla" else None)
         self.env = CronosWrapper(self._wrapper_args(), unnorm_state, self.suite,
@@ -287,7 +277,7 @@ class EvalRunner:
         self.env.set_scheduler(self.scheduler)
         print(f"[SCHEDULER] mode={args.task_order}, pool={self.scheduler.task_pool}")
 
-        # Dump config (+ the code version, as main.py does)
+        # Config and code version
         cfg = dict(args.__dict__)
         cfg["cronos_version"] = CRONOS_VERSION
         name = "run_config.json"
@@ -351,12 +341,11 @@ class EvalRunner:
 
     @torch.no_grad()
     def _get_action_chunk(self, obs, instruct, chunk):
-        """SpatialVLA chunk(K) open-loop inference (E-4 co-gate, K>1 path only).
+        """SpatialVLA open-loop chunk inference (`--action-chunk K`, K > 1).
 
-        Returns `action_ids[num_envs, K, ACTION_LEN]` where `ACTION_LEN=3` for
-        SpatialVLA — the caller then steps the env K times, one [num_envs, 3]
-        slice per step, before re-inferring. OpenVLA does not implement
-        `get_action_chunk`; `--action-chunk K>1` is SpatialVLA-only.
+        Returns `action_ids[num_envs, K, 3]`; the caller steps the env K times, one
+        [num_envs, 3] slice per step, before re-inferring. OpenVLA has no
+        `get_action_chunk`.
         """
         total_batch = obs.shape[0]
         outs = []

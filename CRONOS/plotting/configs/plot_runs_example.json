@@ -1,62 +1,37 @@
 {
   "_comment": [
-    "Example config for the three plot tools in plotting/, all of which take",
-    "--config and write to this file's `out_dir`:",
-    "  plotting/plot_eval_success.py, plotting/plot_rollout_success.py,",
-    "  plotting/plot_segment_positions.py.   Schema: plotting/plot_common.py.",
+    "Example config for the figures that read a training run:",
+    "  python plotting/plot.py eval-success    --config <this file>   eval_success.csv",
+    "  python plotting/plot.py rollout-success --config <this file>   rollout_success.csv",
+    "  python plotting/plot.py positions       --config <this file>   segment_pose.csv",
     "",
-    "Each entry in `groups` becomes one curve (the two success plots) or its",
-    "own pair of PNGs, one per actor kind (the position plot). Each entry in a",
-    "group's `runs` is one series -- typically one seed. A `runs` entry that is",
-    "a LIST is a resume chain: those run dirs are stitched into a single",
-    "continuous series, with the child winning at any overlapping total_steps.",
+    "A group is one condition: one curve, or one set of position figures.",
+    "Each entry of its `runs` is one series (typically a seed) and points at a",
+    "run's glob dir, <RUN_OUT_DIR>/wandb/run-<ts>-<id>/glob. An entry that is a",
+    "list is a resume chain: those runs are stitched into one continuous series.",
     "",
-    "plot_rollout_success.py writes <name>_rollout_success.png (all groups,",
-    "one hue each, drawn whole) plus one <name>_rollout_success_<group>.png",
-    "per group, in which the curve is split at that group's own resets and",
-    "each piece drawn in its own colour. The split applies to runs with",
-    "episode_len >= 1280 (T1280+); a shorter one is drawn whole and",
-    "says so on stderr. Turn either off with \"per_group\": false /",
-    "\"reset_split\": false below, or --no-per-group / --no-reset-split.",
-    "",
-    "A run that cannot contribute -- no CSV, an empty one, or one predating a",
-    "column -- is named on stderr and skipped; a tool fails only when NO group",
-    "produced anything.",
-    "",
-    "Paths point at a run's glob dir: <RUN_OUT_DIR>/wandb/run-<ts>-<id>/glob",
-    "",
-    "Any top-level key starting with '_' is ignored, so this block can stay."
+    "`out_dir` empty = next to this file. Tool options (the snake_case form of a",
+    "CLI flag) may be set here; the command line wins. Keys starting with '_'",
+    "are ignored."
   ],
-
-  "out_dir": "reports/figures/2026-08-26",
-  "name": "perturb_ablation",
-
-  "per_group": true,
-  "reset_split": true,
-
+  "out_dir": "",
+  "name": "reset_interval",
   "groups": [
     {
-      "label": "noep baseline",
+      "label": "T=80",
+      "runs": [
+        "/path/to/runs/T80-seed0/wandb/run-<ts>-<id>/glob",
+        "/path/to/runs/T80-seed1/wandb/run-<ts>-<id>/glob"
+      ]
+    },
+    {
+      "label": "T=320",
       "runs": [
         [
-          "/data/runs/CRONOS-openvla-cfg-T320-noep-seed0/wandb/run-20260801_120000-aaaa1111/glob",
-          "/data/runs/CRONOS-openvla-cfg-T1280-noep-seed0/wandb/run-20260803_090000-bbbb2222/glob"
+          "/path/to/runs/T320-seed0/wandb/run-<ts>-<id>/glob",
+          "/path/to/runs/T320-seed0-resumed/wandb/run-<ts>-<id>/glob"
         ],
-        "/data/runs/CRONOS-openvla-cfg-T320-noep-seed1/wandb/run-20260801_121500-cccc3333/glob",
-        "/data/runs/CRONOS-openvla-cfg-T320-noep-seed2/wandb/run-20260801_123000-dddd4444/glob"
-      ]
-    },
-    {
-      "label": "noep + PTBmixed",
-      "runs": [
-        "/data/runs/CRONOS-openvla-cfg-T320-noep-PTBmixed0.5-seed0/wandb/run-20260805_100000-eeee5555/glob",
-        "/data/runs/CRONOS-openvla-cfg-T320-noep-PTBmixed0.5-seed1/wandb/run-20260805_101500-ffff6666/glob"
-      ]
-    },
-    {
-      "label": "noep + PTBrecep",
-      "runs": [
-        "/data/runs/CRONOS-openvla-cfg-T320-noep-PTBrecep-seed0/wandb/run-20260806_100000-9999aaaa/glob"
+        "/path/to/runs/T320-seed1/wandb/run-<ts>-<id>/glob"
       ]
     }
   ]

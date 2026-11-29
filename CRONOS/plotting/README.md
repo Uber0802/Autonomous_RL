@@ -1,347 +1,263 @@
-# CRONOS plotting and statistics tools
+# CRONOS plotting tools
 
-Offline tools that read a run's CSVs (`rollout_success.csv`, `segment_pose.csv`,
-`eval_success.csv`, `eval_per_trial.csv`) and compare several runs from one
-`--config` JSON, plus statistics (`mcnemar_pair.py`, `parse_autorl_eval.py`) and
-GPU figure renderers (`render_*.py`, see [`figures/README.md`](figures/README.md)).
+Offline tools that read the CSVs a run writes to its `glob/` directory and draw
+the comparisons used in the paper. They need only `pandas`, `numpy` and
+`matplotlib` (`scripts/requirements_plot.txt`, installed by `setup.sh`), no GPU
+and no wandb access. Run them from the `CRONOS/` directory.
 
-**Status:** not part of the V0.99 release (tracked on the internal branch,
-gitignored on the release branch); planned for a later release. Run every tool from `CRONOS/`, e.g.
-`python plotting/plot_eval_success.py --config plotting/configs/plot_config.json`.
-Dependencies: `scripts/requirements_plot.txt` (installed by `setup.sh`).
-
-### Visualization
-
-CRONOS ships a per-run live dashboard plus tools that read a run's CSVs directly
-and compare several runs from one `--config` JSON:
-
-| Question | Tool | Reads |
+| Figure | Tool | Reads |
 |---|---|---|
-| Is this run healthy right now? | `../tools/plot_run_trends.py` (ships with the release; see the top-level README) | wandb + `eval_success.csv` |
-| How does training success evolve, segment by segment? | `plot_rollout_success.py` | `rollout_success.csv` |
-| Where do objects start / end up? | `plot_segment_positions.py` | `segment_pose.csv` |
-| Does success depend on a task's position in the sequence? | `plot_sequence_eval.py` | `eval_per_trial.csv` |
-| Eval success curves across runs | `plot_eval_success.py` | `eval_success.csv` |
+| Eval success-rate curves across runs | `plot_eval_success.py` | `eval_success.csv` (training run) |
+| Rollout success rate during training | `plot_rollout_success.py` | `rollout_success.csv` (training run) |
+| Object position distribution | `plot_segment_positions.py` | `segment_pose.csv` (training run) |
+| Sequential eval: success by position in the sequence | `plot_sequence_eval.py` | `eval_per_trial.csv` (standalone eval) |
+| Success per evaluation domain | `plot_eval_domains.py` | `eval_per_trial.csv` (standalone eval) |
 
-#### Per-segment training curves — `plotting/plot_rollout_success.py`
+The per-run live dashboard, `tools/plot_run_trends.py`, is described in the
+top-level README.
 
-Per-80-step success rate straight from the run's `rollout_success.csv`. That file
-holds one row per (episode, segment, env) written at every `task_len` boundary,
-so "per-80" is its native granularity — each point is the mean over one
-segment's `num_envs` rows, with no resampling. Needs no wandb access.
+## One command line
 
 ```bash
-python plotting/plot_rollout_success.py --run-dir <RUN_OUT_DIR>/wandb/run-*/glob
+python plotting/plot.py <figure> --config <config.json> [options]   # several groups of runs
+python plotting/plot.py <figure> --run-dir <glob dir>   [options]   # one run
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `--config` | — | JSON with several groups of runs; one curve per group, mean ± 1 std band across that group's series. See [Comparing runs](#comparing-several-runs----config) |
-| `--direction` | `forward` | `forward` \| `backward` \| `backward_recep` \| `all`. Reset segments score `success` against a different goal, so mixing them in reads as a ~50% collapse that is pure alternation artifact — see [`doc/data_schemas.md`](../doc/data_schemas.md). `all` draws one series per direction. |
-| `--by` | `none` | Add a second panel split by `task` \| `group` \| `obj` \| `recep` |
-| `--x-axis` | `total_steps` | `total_steps` \| `segment` \| `episode` |
-| `--smooth` | 5 | Rolling-mean window in segments (1 disables) |
-| `--no-per-group` | off | `--config` mode: write only the all-group main figure, skipping the per-group ones |
-| `--no-reset-split` | off | Draw every per-group curve whole instead of splitting it at its resets |
+`<figure>` is `eval-success`, `rollout-success`, `positions`, `sequence` or
+`domains`; `python plotting/plot.py` lists them. Each tool can also be run
+directly (`python plotting/plot_eval_success.py …`), with the same options:
 
-The top panel overlays success, `consecutive_grasp` and `is_src_obj_grasped`;
-the success-vs-grasp gap is the placement-collapse diagnostic. Empty cells (an
-env that did not report at a boundary) are read as NaN and excluded from the
-means rather than as zeros.
-
-##### `--config` mode writes a figure set, split at the resets
-
-    <name>_rollout_success.png            all groups, one hue each, drawn whole
-    <name>_rollout_success_<group>.png    one group, split at ITS OWN resets
-
-A training curve is not one continuous experiment: every reset re-randomizes the
-batch, so the rate the policy reaches *within* an inter-reset stretch and the
-trend *across* stretches are different quantities. One unbroken line hides the
-difference — a within-stretch climb followed by the reset's drop reads as noise.
-Each per-group figure therefore splits the curve at that group's own reset
-boundaries and gives **each piece its own colour** (the `tab10` head — blue,
-orange, green, red — so four pieces are unmistakable and eight are still
-separable). A dotted rule marks each reset.
-
-The hue is free to carry the reset index here because a per-group figure holds
-exactly one group and the legend's title names it. An earlier version shaded the
-pieces light → dark within the group's hue, which kept the tie to the main
-figure's colour but left adjacent pieces differing only in lightness — not
-enough to tell apart at a glance, which is the whole point of the split.
-
-The split stays out of the main figure deliberately: there the hue is what tells
-the conditions apart, and spending it on the reset index would leave nothing to
-identify a group by.
-
-**T1280 and up only.** At `segment_len = 80` an episode holds `episode_len / 80`
-segments, so T1280 is the first horizon whose 16 make a shape — T320's 4 and
-T80's 1 do not. A shorter run is drawn whole and says so on stderr, so one
-figure set can mix split and unsplit groups without either being mistaken for
-the other. A resume chain is only as splittable as its coarsest leg, and a run
-whose resets outpace its horizon (HSR fires soft resets at segment boundaries)
-is caught by a second guard on the measured piece length.
-
-```
-[rollout] noep+LSR T2560: split into 4 inter-reset pieces (episode_len=2560)
-[rollout] baseline T320: drawn whole — episode_len=320 < 1280 (T1280+ only)
-```
-
-#### Per-segment position distribution — `plotting/plot_segment_positions.py`
-
-Top-down xy positions of the objects (`obj`) and receptacles (`recep`) from
-`segment_pose.csv`. Each boundary is recorded twice — once **before** its
-HSR/EER resets (`phase=end`, the steady state the policy produced) and once
-**after** (`phase=start`, the initial state the next segment begins from, and
-after a full `env.reset()` at an episode boundary). `--phase` defaults to
-`start`, which is the distribution the forward policy actually faces.
-
-```bash
-python plotting/plot_segment_positions.py --run-dir <RUN_OUT_DIR>/wandb/run-*/glob
-python plotting/plot_segment_positions.py --config my_runs.json            # several groups
-```
-
-**One PNG per figure, never a grid** (`<...>_obj.png`, `<...>_recep.png`, one pair
-per group in `--config` mode). There are no px / py axis labels — every figure
-is the same top-down table view — and no title; the counts that used to be in
-the title (points, synthetic share, fraction below `low_z = 0.7`) are printed on
-stderr. Every figure one invocation writes shares **one view range and one count
-scale**, which is what makes separate PNGs comparable.
-
-**Density.** The spawn lattice stacks thousands of poses on one xy, so points
-that land close together are merged into `--bin-size` cells:
-
-| `--density` | Look |
+| Option | Meaning |
 |---|---|
-| `emphasis` (default) | every point as a plain scatter, plus an enlarged, darker marker on each cell holding ≥ `--dense-min` points — the figure reads like a scatter and only the stacks (spawn / reset sites an untouched object never left) stand out. The key bottom-left gives the counts |
-| `size` | one marker per cell, area ∝ count |
-| `shade` | one filled cell per `--bin-size` square, darker = more (log scale) |
-| `scatter` | every point, unmerged; coloured by episode for a single run |
+| `--config <json>` | groups of runs to compare (next section) |
+| `--run-dir <dir>` | one run's glob directory instead of a config |
+| `--out-dir <dir>` | where the outputs go (default: the config's `out_dir`, or the run dir) |
+| `--name <prefix>` | filename prefix (default: the config's `name`) |
 
-`--dense-min` defaults to 0.6 % of a figure's points (at least 5): about 50 for a
-whole-run T2560 figure, 5 for a per-task one.
+Every other option is the figure's own; `python plotting/plot.py <figure> --help`
+lists them.
 
-**What to draw.**
+**One look.** All figures share one style, set in `plot_common.py`: the same
+typeface and type sizes, open axes (no top / right spine), sentence-case axis
+titles, a framed legend, the same palette and resolution (`STYLE_RC`,
+`SAVE_DPI`, the `*_PT` constants). The curve figures (eval success, rollout
+success) also share one figure size (8 x 6 in, 4:3 box), line width, ±std band,
+grid and fitted y range (`style_curve_axes`, the `CURVE_*` constants). Change
+it there and every figure follows.
 
-| Flag | Output |
-|---|---|
-| *(none)* | one figure per actor kind (per group) |
-| `--per-task` | one figure per (task, kind) in a `..._per_task/` directory, showing only the task's own object / receptacle (matched by model name). Add `--all-slots` to keep every actor of the envs running the task. Rows without a task (synthetic start draws) are left out, so on a pre-`phase` run use `--phase end` |
-| `--color-by item` | `--config` only. Objects only, one colour per (object, step range): object 1 / range 1, object 1 / range 2, object 2 / range 1, … One figure per group (`..._obj_by_item.png`); combines with `--per-task` |
-| `--color-by scene` | `--config` only. For every scene (YAML group): one figure per object, one per receptacle, and one of the whole scene — 5 for a 2×2 scene — each with one colour per step range. Written to `..._by_scene/<scene>_<n>_<actor>.png` |
+## Comparing runs: `--config`
 
-`--color-by` takes the actor order from the **scene config**: object *k* of a
-scene is the *k*-th entry of its `obj:` list (receptacles: `recep:`), mapped to
-`model_name` through ManiSkill's `assets/carrot/more_{carrot,plate}/model_db.json`,
-and scenes own env ranges in `num_envs` order. The config is the run's
-`experiment_config.yaml` snapshot, or else `run_config.json`'s `config_path` as it
-is in this checkout now (stderr says which). PyYAML is used when installed;
-otherwise a small parser reads the `groups:` keys it needs. Fallbacks, each
-announced with `[warn]`: without the config, scenes come from the run's
-`rollout_success.csv` (`group` per env) and the actor order from the slot index;
-without the model tables, models are matched by their number prefix
-(`007_ketchup bottle_1` → 7). Rows no source can place are drawn as scene
-`unknown` — if a figure is named `unknown_…`, read the warnings.
+Every tool takes a `--config` JSON that lists groups of runs. A group is one
+condition (one curve, one bar colour, one table row); each entry of its `runs`
+is one series, typically a seed. Curves and bars are the mean over a group's
+series, with a ± 1 std band or error bar where one is drawn.
 
-**Comparing stretches of training.** In `--config` mode `--step-range` takes
-several comma-separated ranges; each becomes its own figure (or colour, with
-`--color-by`), all on one view and count scale, with `_steps<LO>-<HI>` in the
-filename:
-
-```bash
-python plotting/plot_segment_positions.py --config q2.json --phase end \
-    --step-range 0:163840,163841:327680 --color-by scene
+```json
+{
+  "out_dir": "",
+  "name": "reset_interval",
+  "groups": [
+    { "label": "T=80",
+      "runs": [ "/path/to/runs/T80-seed0/wandb/run-<ts>-<id>/glob",
+                "/path/to/runs/T80-seed1/wandb/run-<ts>-<id>/glob" ] },
+    { "label": "T=320",
+      "runs": [ [ "/path/to/runs/T320-seed0/wandb/run-<ts>-<id>/glob",
+                  "/path/to/runs/T320-seed0-resumed/wandb/run-<ts>-<id>/glob" ],
+                "/path/to/runs/T320-seed1/wandb/run-<ts>-<id>/glob" ] }
+  ]
+}
 ```
 
-| Flag | Description |
-|---|---|
-| `--config` | JSON with several groups of runs. See [Comparing runs](#comparing-several-runs----config) |
-| `--phase` | `start` (default) — the state each segment *begins* from, after that boundary's HSR/EER resets and after `env.reset()` at an episode boundary. `end` — the steady state the policy produced, before them. `all` — both |
-| `--actor-kind` / `--slot` / `--model` / `--task` | Narrow to one actor class, logical slot, model-name substring, or task substring |
-| `--step-range LO:HI[,LO:HI...]` | Keep only boundaries whose `total_steps` falls in the range. **The default is not the whole run** (`DEFAULT_STEP_RANGE` in the tool), so a longer run is cropped unless you widen it or pass `--step-range all`. Either side may be left open (`:HI`, `LO:`). Several ranges: `--config` only. What it kept is always reported on stderr |
-| `--segment` / `--episode-range LO:HI` / `--last-episodes N` | Narrow in time |
-| `--forward-only` | Join `rollout_success.csv` on (episode, segment, env) and keep only forward segments — worth using under a mode with LSR (`LSR`, `HSR+LSR`, `noep+LSR`), where half the segment ends are reset-goal states. A no-op without LSR |
-| `--density` / `--bin-size` / `--dense-min` | See *Density* above |
-| `--per-task` / `--all-slots` / `--color-by` | See *What to draw* above |
-| `--hexbin` | viridis hexbin (overrides `--density`) |
-| `--workspace-scale` | View size as a multiple of the preset's spawn region (default 3) |
-| `--no-clip` | Plot the full coordinate range instead of a view robust to escaped actors |
-| `--workspace=X0,X1,Y0,Y1` | Overlay a rectangle, e.g. `workspace_aabb` bounds being validated. Use the `=` form — the bounds are negative and argparse would read them as a flag |
+- `runs` entries are **glob directories**. For the three training-run tools
+  that is `<RUN_OUT_DIR>/wandb/run-<ts>-<id>/glob`; for the two eval tools it is
+  the glob dir of a standalone eval (`scripts/eval.sh` puts it under
+  `<run>/eval/wandb/offline-run-<ts>-<id>/glob`).
+- An entry that is a **list** is one series made of several directories: a
+  resume chain for a training run (stitched into one continuous series, the
+  later run winning where they overlap), or the round shards of one eval.
+- Outputs go to `out_dir` (empty = next to the config file), all prefixed
+  `<name>_`.
+- A tool option can be set in the config under the snake_case form of its flag
+  (`"phase": "end"`, `"metric": "success"`); the command line wins. Keys a tool
+  does not use are ignored, so one file can drive several tools. Keys starting
+  with `_` are comments.
+- A run that lacks the CSV a tool needs is named on stderr and skipped; a tool
+  fails only when no group produced anything.
+- **Colours.** A group keeps one colour in every figure of every tool: the
+  default palette in config order, or its own `"color"`. Groups that share a
+  `"family"` share one hue, light to dark in config order, e.g. two models at
+  two settings each:
 
-Config keys (CLI wins): `actor_kind`, `phase`, `step_range` (string, comma list
-allowed), `workspace_scale`, `density`, `bin_size`, `dense_min`, `per_task`,
-`color_by`.
+  ```json
+  { "label": "OpenVLA T=80",     "family": "OpenVLA",    "runs": ["…"] },
+  { "label": "OpenVLA T=320",    "family": "OpenVLA",    "runs": ["…"] },
+  { "label": "SpatialVLA T=80",  "family": "SpatialVLA", "runs": ["…"] },
+  { "label": "SpatialVLA T=320", "family": "SpatialVLA", "runs": ["…"] }
+  ```
 
-Hidden slots (a group declaring fewer objects than the batch-wide N) are written
-as NaN by design and are dropped, with the count reported. The gripper is
-recorded but not plotted (EER pins it).
+Ready-to-edit examples: [`configs/plot_runs_example.json`](configs/plot_runs_example.json)
+(training-run tools), [`configs/plot_sequence_example.json`](configs/plot_sequence_example.json),
+[`configs/plot_domains_example.json`](configs/plot_domains_example.json).
 
-#### Sequence-eval success by position — `plotting/plot_sequence_eval.py`
+## Eval success rate — `plot_eval_success.py`
 
-Bar charts from a standalone sequential eval's `eval_per_trial.csv`. Two
-series: **by position** (x = the task's position in the round, 1–4) and **by
-task** (x = the task, pooled over positions), one bar per group. A pooled
-position figure holds one domain (solid bars); per-task and by-task figures
-hold both domains in one bar — **out-of-domain solid, in-domain hatched over
-it** — in the group's colour. Bars are the mean over a group's series (seeds);
-no spread is drawn.
+Success rate at the training-time eval points, one curve per group.
 
 ```bash
-python plotting/plot_sequence_eval.py --run-dir <EVAL_OUT_DIR>/wandb/run-*/glob
-python plotting/plot_sequence_eval.py --config plotting/configs/plot_sequence_example.json --seq-kind random
+python plotting/plot.py eval-success --config plotting/configs/plot_runs_example.json
+python plotting/plot.py eval-success --run-dir <RUN_OUT_DIR>/wandb/run-*/glob
 ```
-
-A ready-to-edit config is [`plotting/configs/plot_sequence_example.json`](configs/plot_sequence_example.json);
-it also shows a group whose seed was evaluated as two round shards.
 
 | Output | Contents |
 |---|---|
-| `<name>_seq_position_<metric>_<kind>_{in_domain,out_of_domain}.png` | by position, pooled over tasks, one figure per domain |
-| `<name>_seq_position_<metric>_<kind>_per_task/…_<task>.png` | by position, one per task, both domains (`--no-per-task` to skip) |
-| `<name>_seq_position.csv` | every plotted position number (`metric`, `seq_kind` columns), with `n_trials` |
-| `<name>_seq_task_<metric>_<kind>.png` | by task, both domains |
-| `<name>_seq_task_<metric>_<kind>_per_scene/…_<scene>.png` | by task, one per scene (`--no-per-scene` to skip) |
-| `<name>_seq_task.csv` | the by-task numbers, pooled rows under `scene = __all__` |
+| `<name>_<eval_kind>_<x_axis>.png` | in-domain / out-of-domain × `total_steps` / `total_resets` |
+| `<name>_gap_<eval_kind>.png` | success and grasp overlaid |
+| `<name>_aggregated.csv` | mean and std per group, eval kind, x axis and x value |
+| `<name>_summary.csv` | final value, mean ± std, per group and eval kind |
+
+Config keys: `smoothing_window` (default 5), `n_interp_points` (500),
+`end_steps` / `end_resets` (crop the x axis), `eval_kinds`, `x_axes`, `figsize`,
+`aspect_ratio`, `sr_ylim`, `legend`, `axis`, `caption`, `horizon_lines`, and per
+group `color`, `cronos_group_filter` (subset of scenes), `task_filter`.
+
+## Rollout success rate — `plot_rollout_success.py`
+
+Success rate of the training rollouts themselves, one point per 80-step
+segment (the mean over that segment's envs).
+
+```bash
+python plotting/plot.py rollout-success --run-dir <RUN_OUT_DIR>/wandb/run-*/glob
+python plotting/plot.py rollout-success --config plotting/configs/plot_runs_example.json
+```
 
 | Flag | Default | Description |
 |---|---|---|
-| `--metric` | `success success_chained` | one or more of `success` (each task on its own) \| `success_chained` (AND along the round) \| `grasp` \| `obj_grasped` |
-| `--seq-kind` | `each` | `each` (seen / training and unseen / random orders get their own figures) \| `pooled` (one set, kinds averaged) \| `seen` / `training` \| `unseen` / `random` |
-| `--no-final-eval` | off | skip the figures of the checkpoint's own last training eval |
-| `--out-dir` / `--name` | run dir / `eval` | where and under which prefix to write |
+| `--direction` | `forward` | `forward` \| `backward` \| `backward_recep` \| `all`. Under a reset mode with LSR, reset segments score `success` against a different goal; `all` draws one series per direction |
+| `--metric` | `success` | `success` \| `consecutive_grasp` \| `is_src_obj_grasped` |
+| `--by` | `none` | add a panel split by `task` \| `group` \| `obj` \| `recep` (single run) |
+| `--x-axis` | `total_steps` | `total_steps` \| `segment` \| `episode` |
+| `--smooth` | 5 | rolling-mean window in segments (1 disables) |
+| `--style` | `plain` | `--config` mode, how each stretch between resets is drawn in the per-group figures: `plain` (the group's colour) \| `fill` (plus a wash under the curve) \| `gradient` (coloured by the steps since the last reset) |
+| `--no-per-group` / `--no-reset-split` | off | `--config` mode: skip the per-group figures / draw them without the split |
 
-Training runs have no `eval_per_trial.csv`; point it at an eval glob dir. In
-`--config` mode the `runs` entries are eval glob dirs, and a list entry is a set
-of round shards of one eval.
+`--run-dir` writes one diagnostic figure of the run (success and grasp, and
+the `--by` breakdown). In `--config` mode it writes
+`<name>_rollout_success.png` (all groups, one colour each, in the same look as
+the eval success curves) and one `<name>_rollout_success_<group>.png` per
+group. A per-group figure is split at that group's scene resets, each stretch
+drawn on its own with a dotted rule and a marker at the reset: the rate reached
+within a stretch and the trend across stretches are different quantities. The
+split applies to runs with `episode_len >= 1280`; shorter runs are drawn whole.
+A change of reset interval inside a resume chain (curriculum) is marked with a
+solid rule.
 
-#### Comparing several runs — `--config`
+Config keys of this tool:
 
-The per-run tools take a `--config` JSON describing several experiment
-groups. A group is one curve (success), one set of figures (positions) or one
-bar colour (sequence eval); each entry in
-its `runs` list is one series, typically a seed. **A `runs` entry that is itself
-a list is a resume chain** — those run dirs are stitched into one continuous
-series, with the child winning at any overlapping `total_steps`.
+| Key | Default | Meaning |
+|---|---|---|
+| `rollout_style` | `plain` | as `--style` |
+| `rollout_figsize` | `[8, 6]` | figure size in inches; the plot box takes the same proportions |
+| `rollout_ylim` | fitted | `{"lower": 0.0, "upper": 0.6}`; either end may be `null` |
+| `rollout_axis` | shared sizes | `{"label_fontsize": 18, "tick_fontsize": 15}`, in points |
 
-```bash
-python plotting/plot_rollout_success.py   --config plotting/configs/plot_runs_example.json
-python plotting/plot_segment_positions.py --config plotting/configs/plot_runs_example.json --actor-kind obj
-```
+## Object position distribution — `plot_segment_positions.py`
 
-```json
-{
-  "out_dir": "reports/figures/2026-08-26",
-  "name": "perturb_ablation",
-  "groups": [
-    { "label": "noep baseline",
-      "runs": [ ["/data/runs/T320-seed0/.../glob", "/data/runs/T1280-seed0/.../glob"],
-                "/data/runs/T320-seed1/.../glob" ] },
-    { "label": "noep + PTBmixed",
-      "runs": [ "/data/runs/T320-PTBmixed0.5-seed0/.../glob" ] }
-  ]
-}
-```
-
-Schema and full docs in [`plotting/plot_common.py`](plot_common.py);
-a ready-to-edit copy is [`plotting/configs/plot_runs_example.json`](configs/plot_runs_example.json).
-Top-level keys starting with `_` are ignored, so the example carries its own notes.
-
-##### A run with no data is skipped, not fatal
-
-A config routinely points at runs that cannot answer the question asked of them:
-an eval-only run writes no `rollout_success.csv`, `--no-record-segment-pose`
-writes no `segment_pose.csv`, a run still in its first episode has files that
-exist but are empty, and an older run may predate a column the current code
-reads. In `--config` mode every plot tool names each such run on stderr and
-skip it, so one of them does not cost every other group its figure:
-
-```
-[warn] group 'noep baseline': /data/runs/.../glob/rollout_success.csv: no rollout_success.csv
-[warn] group 'noep baseline': /data/runs/.../glob/rollout_success.csv: rollout_success.csv is missing column(s) ['total_steps'] — written by an older version?
-```
-
-A tool fails only when **no** group produced anything — that is a configuration
-error rather than a missing file, and the error names the usual causes. The
-single-run paths (`--run-dir` / `--csv`) still fail loudly: there you named one
-specific file, so "not found" is the answer to the question you asked.
-
-##### Runs recorded before the `phase` split
-
-An older run has no `phase=start` rows, and they cannot be recovered — the env
-draws initial poses with `torch.randint` on the global CUDA generator (which the
-VLA's action sampling also consumes) and HSR with `np.random.choice` (which the
-PPO minibatch shuffle also consumes), and neither index is logged. A same-seed
-replay would have to reproduce the whole training bit-for-bit.
-
-The *distribution* those draws came from is recoverable, though: the sampler is
-uniform over `xyz_configs`, a deterministic table `envs/suite.py` builds from the
-(N, M) preset with no randomness. `plot_segment_positions.py` therefore
-reconstructs the start cloud by drawing uniformly from that same table **as many
-times as the run actually reset** — `total_resets` counts exactly one draw per
-per-env respawn, so a T80 run (128 episodes × 64 envs = 8,192 draws) and a T2560
-one (4 × 64 = 256) produce clouds of the right relative density instead of a
-misleading uniform one.
-
-Only the boundaries that really are an `env.reset()` draw are synthesized; every
-other start is carried over from the previous segment's recorded end when the
-boundary provably moved nothing (no HSR, no EER). With EER on, every start is
-synthesized. Synthetic points are drawn like recorded ones and their share is
-reported on stderr; they carry no task, so `--per-task` leaves them out.
-`--no-synth` skips them instead, `--synth-seed` makes the draw reproducible.
-Synthesis needs `envs.suite` importable (numpy + transforms3d).
-
-For the shipped 2×2 preset that table is 432 ordered configs = 18 distinct
-four-point geometries × 4! slot permutations, occupying just 16 xy positions
-(a 4×4 corner sub-grid) — the workspace is 0.15 × 0.15 m and the spacing
-constraint is 0.12 m, so the points are pushed into the corners.
-
-#### Cross-run aggregator — `plotting/plot_eval_success.py`
-
-Reads multiple `eval_success.csv` files (one per seed × config × condition), aggregates mean ± std, and writes 4 main PNGs (ID/OOD × Steps/Resets) plus 2 gap PNGs (success vs grasp).
+Top-down xy positions of the objects (`obj`) and receptacles (`recep`) at
+segment boundaries. Each boundary is recorded twice: `phase=end`, the state the
+policy produced, and `phase=start`, the state the next segment begins from
+(after HSR / EER, and after `env.reset()` at an episode boundary). `--phase`
+defaults to `start`.
 
 ```bash
-# 1. Edit plotting/configs/plot_config.json — list run groups (label → list of CSV paths)
-# 2. Run the aggregator
-python plotting/plot_eval_success.py --config plotting/configs/plot_config.json
+python plotting/plot.py positions --run-dir <RUN_OUT_DIR>/wandb/run-*/glob
+python plotting/plot.py positions --config plotting/configs/plot_runs_example.json \
+    --phase end --step-range 0:163840,163841:327680 --color-by scene
 ```
 
-`plot_config.json` schema (one entry per logical comparison curve):
+One PNG per figure (`<...>_obj.png`, `<...>_recep.png`, one pair per group).
+Every figure one invocation writes shares one view range and one count scale,
+so separate PNGs are comparable.
 
-```json
-{
-  "out_dir": "reports/aggregated/2026-06-18",
-  "name": "four_group_T320_vs_T1280",
-  "groups": [
-    {
-      "label": "T320 normal (3 seeds)",
-      "csv_paths": [
-        "/path/to/CRONOS-openvla-…-T320-normal-seed0/glob/eval_success.csv",
-        "/path/to/CRONOS-openvla-…-T320-normal-seed1/glob/eval_success.csv",
-        "/path/to/CRONOS-openvla-…-T320-normal-seed2/glob/eval_success.csv"
-      ]
-    },
-    {
-      "label": "T1280 noep (resumed from T320 seed1)",
-      "csv_paths": [
-        [
-          "/path/to/CRONOS-openvla-…-T320-normal-seed1/glob/eval_success.csv",
-          "/path/to/CRONOS-openvla-…-T1280-noep-seed1/glob/eval_success.csv"
-        ]
-      ]
-    }
-  ]
-}
-```
-
-A `csv_paths` entry that is a **list** (chain) is the **resume chain**: parent CSV + child CSV; the aggregator dedupes overlapping `(total_steps, eval_kind, group, task)` rows and keeps the child at the seam. Adding a new run = append a path; no code changes.
-
-Outputs:
-
-| File | Contents |
+| Flag | Description |
 |---|---|
-| `<name>_aggregated.csv` | long-form per-group/eval_kind/x_axis mean ± std |
-| `<name>_summary.csv` | final-value mean ± std at the rightmost eval per group × eval_kind |
-| `<name>_<eval_kind>_<x_axis>.png` | 4 main curves (ID/OOD × total_steps/total_resets) |
-| `<name>_gap_<eval_kind>.png` | success-vs-grasp overlay (placement-collapse diagnostic) |
+| `--phase` | `start` (default) \| `end` \| `all` |
+| `--step-range LO:HI[,LO:HI...]` | which part of the run to draw. **The default is not the whole run** (`DEFAULT_STEP_RANGE`): pass `all` for everything. Several ranges (`--config` only) give one figure, or one colour, per range |
+| `--density` | `emphasis` (default: every point, plus a larger marker on each `--bin-size` cell holding at least `--dense-min` points) \| `size` \| `shade` \| `scatter` |
+| `--per-task` | one figure per (task, kind), showing only the task's own object / receptacle; `--all-slots` keeps every actor |
+| `--color-by` | `--config` only. `item`: objects, one colour per (object, step range). `scene`: per scene, one figure per object and receptacle plus the whole scene, one colour per step range |
+| `--actor-kind` / `--slot` / `--model` / `--task` | narrow to one actor kind, slot, model-name or task substring |
+| `--segment` / `--episode-range LO:HI` / `--last-episodes N` | narrow in time |
+| `--forward-only` | keep forward segments only (joins `rollout_success.csv`); useful under a reset mode with LSR |
+| `--workspace-scale` | view size as a multiple of the spawn region (default 3) |
+| `--no-clip` | plot the full coordinate range instead of a view robust to escaped actors |
+| `--workspace=X0,X1,Y0,Y1` | overlay a rectangle (use the `=` form: the bounds are negative) |
+| `--hexbin` | hexbin instead of `--density` |
 
-The `plot_*.py` tools require `pandas`, `numpy`, `matplotlib`; pinned versions are in `scripts/requirements_plot.txt` and pulled in by `setup.sh` automatically.
+`--color-by` takes the actor order from the run's `experiment_config.yaml`
+(the `obj:` / `recep:` lists of each scene). A run that recorded only
+`phase=end` rows gets its start rows rebuilt: the start of a segment is the
+recorded end of the previous one, and the poses drawn at an `env.reset()` are
+sampled from the same pose table the env uses (`--no-synth` skips those,
+`--synth-seed` fixes the draw).
 
+## Sequential eval — `plot_sequence_eval.py`
+
+A sequential eval round runs every task of a scene in a row without resetting.
+This tool shows the success rate by position in the sequence and by task.
+
+```bash
+python plotting/plot.py sequence --run-dir <EVAL_OUT_DIR>/wandb/offline-run-*/glob
+python plotting/plot.py sequence --config plotting/configs/plot_sequence_example.json
+python plotting/plot.py sequence --config plotting/configs/plot_sequence_example.json --cluster-by group
+```
+
+| Output | Contents |
+|---|---|
+| `<name>_seq_position_<metric>_<kind>_{in_domain,out_of_domain}.png` | by position (`Task 1` … `Task n` on the x axis, one bar per group), pooled over tasks, one figure per domain |
+| `<name>_seq_position_<metric>_<kind>_{in_domain,out_of_domain}_by_group.png` | with `--cluster-by group` (in place of the row above) or `both`: the same numbers with the groups on the x axis and one bar per position, light to dark |
+| `<name>_seq_position_<metric>_<kind>_per_task/…` | by position, one per task, both domains (`--no-per-task` to skip) |
+| `<name>_seq_position.csv` | every plotted position number, with `n_trials` |
+| `<name>_seq_task_<metric>_<kind>.png` | by task, both domains |
+| `<name>_seq_task_<metric>_<kind>_per_scene/…` | by task, one per scene (`--no-per-scene` to skip) |
+| `<name>_seq_task.csv` | the by-task numbers; pooled rows under `scene = __all__` |
+| `<name>_final_eval_*` | the checkpoint's last training-time eval of the same tasks (`--no-final-eval` to skip) |
+
+Where a figure holds both domains they share a bar: out-of-domain solid,
+in-domain hatched over it.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--metric` | `success success_chained` | `success` (each task on its own) \| `success_chained` (a task counts only if every earlier task of the round succeeded) \| `grasp` \| `obj_grasped` |
+| `--seq-kind` | `each` | `each` (seen and unseen task orders get their own figures) \| `pooled` \| `seen` \| `unseen` |
+| `--cluster-by` | `position` | layout of the per-domain by-position figures: `position` \| `group` (`_by_group` figures instead) \| `both`; config: `cluster_by` |
+
+`seen` orders are the ones training ran (`seq_kind = training` in the CSV),
+`unseen` the others (`random`).
+
+## Success per evaluation domain — `plot_eval_domains.py`
+
+Puts the evaluation domains of a standalone eval side by side: `in_domain`,
+`out_of_domain`, and the start-state domains an env adds (`stacked` and `close`
+on `StackCubeBridge-v1`).
+
+```bash
+python plotting/plot.py domains --run-dir <EVAL_OUT_DIR>/wandb/offline-run-*/glob
+python plotting/plot.py domains --config plotting/configs/plot_domains_example.json
+```
+
+| Output | Contents |
+|---|---|
+| `<name>_domains.md` | Markdown tables in percent: all tasks pooled, then one table per task |
+| `<name>_domains.csv` | `metric, group, task, domain, mean, std, n_series, n_trials` (`task = __all__` for the pooled rows) |
+| `<name>_domains_<metric>.png` | x = domain, one bar per group, error bar = std over series |
+| `<name>_domains_<metric>_per_task/…` | the same per task (`--no-per-task` to skip) |
+
+A series' rate is the mean over its trials; a group's value is the mean ± std
+(ddof = 0) of its series' rates, so listing each eval seed as its own `runs`
+entry gives the spread between seeds.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--metric` | `success` | one or more of `success` \| `success_chained` \| `grasp` \| `obj_grasped` |
+| `--domains` | every domain found | which domains, in this order |
+| `--domain-label DOMAIN=LABEL` | — | display name of a domain, repeatable (config: `domain_labels`) |

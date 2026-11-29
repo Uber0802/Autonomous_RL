@@ -1,23 +1,15 @@
 """CRONOS — pluggable unsuitable-env detector.
 
-A "detector" decides which envs in a vectorized run are in an unsuitable
-state (object fallen, stuck out of reach, etc.) and should be respawned via
-``reset_unsuitable_envs``. hard-coded a single rule (``obj_z < 0.7 |
-recep_z < 0.7``); makes that rule pluggable so:
+A detector decides which envs of a vectorized run are in an unsuitable state
+(object fallen, out of reach, ...) and should be respawned by HSR
+(`ResetStrategy.reset_unsuitable_envs`).
 
-- The grid-size dependence introduced by ``PickPlaceNxM-v1`` (Phase B) can
-  swap to a more appropriate detector without touching ``reset.py``.
-- Contributors can drop a single file into ``envs/unsuitable/`` (or this
-  module) with ``@register("my_name")`` and have CRONOS pick it up via the
-  ``--unsuitable_detector`` CLI flag.
+- ``low_z`` (default, `--unsuitable-detector low_z`): the task's object or
+  receptacle is below ``z = 0.7``.
+- ``workspace_aabb``: the task's object or receptacle is outside an
+  axis-aligned box, configured by the YAML ``unsuitable_detector`` block.
 
-Phase A wires the registry through ``ResetStrategy.get_unsuitable_envs``.
-That method is currently a *preview* (the runtime respawn path inlines its
-own threshold inside ``bridge_multi.py::BasePickPlace.reset_unsuitable_envs``).
-Phase B refactors that env-side method to consult ``ResetStrategy``, at which
-point the registered detector becomes the single source of truth. Until
-Phase B lands, the registry exists for configuration and unit-testability;
-behavior is unchanged legacy.
+A new rule is a class decorated with ``@register("my_name")``.
 """
 
 from __future__ import annotations
@@ -85,17 +77,13 @@ def list_detectors() -> List[str]:
 
 @register("low_z")
 class LowZDetector:
-    """default: an env is unsuitable iff any object or receptacle has
-    fallen below ``z_threshold``. Reads ``env.get_obj_pos()`` and
-    ``env.get_recep_pos()``, both of which are torch tensors of shape
-    ``(num_envs, 3)`` exposed by ``BasePickPlace``.
+    """Default: an env is unsuitable iff its task object or receptacle is below
+    ``z_threshold`` (0.7). Reads ``env.get_obj_pos()`` / ``env.get_recep_pos()``,
+    torch tensors of shape ``(num_envs, 3)``.
 
-    Threshold defaults to ``0.7`` to preserve  bit-for-bit.
-
-    Exposes ``per_actor_class(env) -> {"obj": mask, "recep": mask, "any": mask,
-    "reasons": list[dict[env_idx, str]]}``
-    so the runtime respawn path in ``BasePickPlace.reset_unsuitable_envs``
-    can respawn carrot-only or plate-only when only one of them fell.
+    ``per_actor_class(env)`` returns ``{"obj": mask, "recep": mask, "any": mask,
+    "reasons": list[dict[env_idx, str]]}``, so the respawn can be limited to the
+    actor that fell.
     """
 
     name: str = "low_z"
@@ -125,22 +113,14 @@ class LowZDetector:
 
 
 class WorkspaceAABBDetector:
-    """workspace-AABB detector. An env is unsuitable iff any of its
-    actors (carrot, plate) lies outside the axis-aligned bounding box that
-    describes the robot's reachable workspace.
+    """Workspace-AABB detector: an env is unsuitable iff its task object or
+    receptacle lies outside an axis-aligned box.
 
-    Catches both kinds of physical mis-behavior:
-    - Objects that fall (low z) — same as ``LowZDetector``.
-    - Objects knocked sideways out of the robot's reach but still at table
-      height (low/high x or y, in-range z) — silently ignored by ``LowZDetector``.
-
-    Workspace bounds are constructor arguments, plumbed from YAML by the
-    wrapper layer. Each axis is ``[min, max]``. Optional ``obj_z``/``recep_z``
-    overrides allow tighter z floors for carrots vs receptacles.
-
-    Not registered via ``@register`` because instances are parametric — the
-    wrapper builds one with config-specific bounds and passes it to
-    ``ResetStrategy`` directly.
+    Catches objects that fell (low z) and objects knocked sideways out of reach
+    while still at table height. Bounds come from the YAML block (each axis is
+    ``[min, max]``); ``obj_z`` / ``recep_z`` optionally override the shared z
+    range. Built by the wrapper with config-specific bounds, so it is not in the
+    registry.
     """
 
     name: str = "workspace_aabb"
@@ -191,9 +171,7 @@ class WorkspaceAABBDetector:
         obj_bad = _aabb(obj_xyz, self.obj_z_min, self.obj_z_max)
         recep_bad = _aabb(recep_xyz, self.recep_z_min, self.recep_z_max)
 
-        # Per-env reason: first violated axis (obj checked before recep,
-        # x before y before z). Empty dict when env is fine. Cheap because
-        # we only inspect flagged envs.
+        # Per-env reason: the first violated axis (obj before recep; x, y, z).
         reasons: List[Dict[int, str]] = []
         any_bad = obj_bad | recep_bad
         for i in range(n):
@@ -280,8 +258,7 @@ def build_workspace_aabb(cfg: dict) -> "WorkspaceAABBDetector":
 
 
 def compose_or(detectors: Iterable[UnsuitableDetector]) -> UnsuitableDetector:
-    """Internal helper: build an ad-hoc detector that ORs several others.
-    Not registered — used for tests and future composite detectors."""
+    """Build a detector that ORs several others."""
 
     detectors = list(detectors)
 

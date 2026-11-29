@@ -16,7 +16,6 @@ class CronosWrapper:
         self.num_envs = args.num_envs
         self.device = device if device is not None else torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
-        # Core Env
         env_config = dict(
             id=args.env_id,
             num_envs=args.num_envs,
@@ -27,15 +26,13 @@ class CronosWrapper:
             max_episode_steps=args.segment_len,
             sensor_configs={"shader_pack": "default"},
         )
-        # PickPlaceNxM-v1 takes (N, M) construction kwargs.
-        # gym.make forwards extra kwargs to the env constructor, so any future
-        # parametric env can opt in by adding the same Args fields.
+        # (N, M) shape of PickPlaceNxM-v1
         if args.env_id == "PickPlaceNxM-v1":
             env_config["N"] = getattr(args, "env_n", 2)
             env_config["M"] = getattr(args, "env_m", 1)
         elif args.env_id == stack_cube.ENV_ID:
             env_config.update(stack_cube.gym_kwargs(args))
-        # pass named scene spec to env constructor
+        # Named scene (lighting / overlay)
         scene_name = getattr(args, "scene", "")
         if scene_name:
             from .scenes import get_scene
@@ -46,23 +43,20 @@ class CronosWrapper:
         random.seed(self.args.seed)
         self.rand_episode_id = random.randint(0, 1000)
 
-        # per-group object/receptacle indices → per-env tensors
+        # Per-group object / receptacle indices -> per-env tensors
         self.group_specs = group_specs  # List[GroupSpec] or None
         self._build_per_env_indices()
 
-        # AutoRL compatibility: Explicitly seed the env with an initial reset.
-        # Pass obj_set + obj/plate indices so the task pool matches training.
+        # Seeding reset, with obj_set and the object / receptacle indices so the
+        # task pool matches training.
         options = self._build_options()
         options["episode_id"] = torch.full((self.num_envs,), self.rand_episode_id, dtype=torch.long, device=self.device)
         self.env.reset(seed=[self.args.seed * 1000 + i for i in range(self.args.num_envs)], options=options)
         
-        # Integrated Modules
         self.suite = task_suite
         self.scheduler = task_scheduler
-        # prefer the parametric workspace-AABB detector when the
-        # YAML config supplies one; fall back to the named registry (e.g.
-        # `low_z`) selected via the CLI flag. The YAML form wins because it
-        # carries scene-specific bounds that can't be expressed as a string.
+        # A YAML `unsuitable_detector` block (workspace bounds) wins over the
+        # detector named on the command line.
         if unsuitable_detector_cfg is not None:
             name = unsuitable_detector_cfg.get("name", "workspace_aabb")
             if name == "workspace_aabb":
@@ -71,8 +65,7 @@ class CronosWrapper:
                 detector = name
         else:
             detector = getattr(args, "unsuitable_detector", "low_z")
-        # HSR respawn scope (per_env|per_actor|all). YAML override
-        # wins, else fall back to the CLI default on args.
+        # HSR respawn scope: the YAML value wins over the CLI default.
         scope = getattr(args, "hsr_reset_scope", "per_env")
         if unsuitable_detector_cfg is not None and "reset_scope" in unsuitable_detector_cfg:
             scope = unsuitable_detector_cfg["reset_scope"]
@@ -89,11 +82,8 @@ class CronosWrapper:
         bins = np.linspace(-1, 1, 256)
         self.bin_centers = (bins[:-1] + bins[1:]) / 2.0
 
-        # Optional per-policy action tokenizer. OpenVLA leaves this `None` and
-        # decodes via the 256-bin `self.bin_centers` table (see `_process_action`
-        # below). SpatialVLA passes its `processor.action_tokenizer`, which the
-        # SpatialVLA branch in `_process_action` uses to decode 3 token ids
-        # (translation, rotation, gripper) into a [B, 7] normalized action.
+        # OpenVLA: None, tokens are decoded with `bin_centers`. SpatialVLA: its
+        # action tokenizer, which decodes 3 token ids into a [B, 7] action.
         self.action_tokenizer = action_tokenizer
 
     def _build_per_env_indices(self):
@@ -195,20 +185,15 @@ class CronosWrapper:
     def _process_action(self, raw_actions: torch.Tensor) -> torch.Tensor:
         """Processes raw action tokens into executable continuous actions.
 
-        Two token layouts are supported, picked by the constructor's
-        `action_tokenizer` argument:
+        Two token layouts, picked by the constructor's `action_tokenizer`:
 
           - OpenVLA  (`action_tokenizer is None`): `raw_actions` is `[B, 7]`
-            action token ids in [31744, 32000); decoded via the 256-bin
-            `self.bin_centers` lookup.
+            action token ids in [31744, 32000), decoded with `self.bin_centers`.
           - SpatialVLA (`action_tokenizer is not None`): `raw_actions` is
-            `[B, 3]` ids — translation, rotation, gripper — decoded by the
+            `[B, 3]` ids (translation, rotation, gripper), decoded by the
             policy's `SpatialActionTokenizer` into a `[B, 7]` normalized action.
 
-        Both branches feed into the SAME q01/q99 unnorm + gripper-thresholding
-        block (byte-identical to `processing_spatialvla.py:247-250` so the
-        SpatialVLA action seen by the env matches what
-        `processor.decode_actions` would produce).
+        Both feed the same q01/q99 unnormalisation and gripper thresholding.
         """
         pact_token = raw_actions.cpu().numpy()
         if self.action_tokenizer is None:
@@ -216,9 +201,7 @@ class CronosWrapper:
             dact = np.clip(32000 - pact_token - 1, a_min=0, a_max=254)
             normalized_actions = np.asarray([self.bin_centers[da] for da in dact])
         else:
-            # SpatialVLA path: 3 ids -> [B, 7] via translation/rotation/gripper
-            # sub-tokenizers. action_tokenizer.decode_token_ids_to_actions
-            # accepts `[B, 3]` and returns `[B, 7]`.
+            # SpatialVLA path: 3 ids -> [B, 7].
             normalized_actions = self.action_tokenizer.decode_token_ids_to_actions(pact_token)
 
         action_norm_stats = self.unnorm_state
@@ -241,17 +224,16 @@ class CronosWrapper:
         return action
 
     def step(self, raw_action):
-        """Step matching AutoRL: use env's native info for reward and episode reporting."""
+        """Step the env; reward and episode info come from the env's own info."""
         action = self._process_action(raw_action)
         obs, _reward, _terminated, truncated, info = self.env.step(action)
 
         obs_image = obs["sensor_data"]["3rd_view_camera"]["rgb"].to(torch.uint8)
         truncated = truncated.reshape(-1, 1)
 
-        # Reward from env's native info (AutoRL: self.get_reward(info))
         reward = self.reward_shaper.compute_reward(info)
 
-        # Episode info at truncation: instantaneous values (matching AutoRL exactly)
+        # Episode info at truncation: instantaneous values
         if truncated.any():
             info["episode"] = {}
             for k in ["is_src_obj_grasped", "consecutive_grasp", "success"]:
@@ -262,11 +244,11 @@ class CronosWrapper:
 
     def reset(self, same_init=True, obj_set_override=None, group_idx_override=None,
               skip_scheduler=False, layout_ids=None, **kwargs):
-        """Unified reset matching AutoRL: env.reset → set_task → zero reward_old.
+        """Reset: env.reset -> set_task -> zero reward_old.
 
         layout_ids: optional per-env integers (`envs/rng_streams.py`) fixing each
             env's initial object/receptacle placement. `None` keeps the env's own
-            `torch.randint` draw on the global CUDA generator (`--legacy-rng`).
+            draw on the global generator (`--legacy-rng`).
         """
         options = self._build_options(obj_set_override=obj_set_override,
                                       group_idx_override=group_idx_override)
@@ -285,7 +267,7 @@ class CronosWrapper:
             objs, receps = self.scheduler.get_next_tasks()
             self.env.unwrapped.set_current_task(objs, receps)
 
-        # AutoRL alignment: only zero reward_old on reset
+        # Only reward_old is zeroed on reset
         self.reward_shaper.reward_old.zero_()
         obs_image = obs["sensor_data"]["3rd_view_camera"]["rgb"].to(torch.uint8)
         instruction = self.get_language_instructions()
@@ -298,8 +280,7 @@ class CronosWrapper:
         instructions = []
         for i, instr in enumerate(default_instructions):
             if self.reward_shaper.backward[i]:
-                # Non-episodic backward task logic: "put [object] on table"
-                # Extract object name robustly from "put [object] on [receptacle]"
+                # Backward task: "put [object] on table"
                 if " on " in instr:
                     obj_name = instr.split("put ")[1].split(" on ")[0]
                 else:
@@ -310,18 +291,12 @@ class CronosWrapper:
         return instructions
 
     def set_forward(self):
-        """Sets all environments to forward mode.
-
-        AutoRL alignment: only zero reward_old, not consecutive_grasp.
-        """
+        """Set all environments to forward mode (zeroes reward_old only)."""
         self.reward_shaper.set_backward_mask(torch.zeros(self.num_envs, dtype=torch.bool, device=self.device))
         self.reward_shaper.reward_old.zero_()
 
     def set_backward(self):
-        """Sets all environments to backward mode.
-
-        AutoRL alignment: only zero reward_old, not consecutive_grasp.
-        """
+        """Set all environments to backward mode (zeroes reward_old only)."""
         self.reward_shaper.set_backward_mask(torch.ones(self.num_envs, dtype=torch.bool, device=self.device))
         self.reward_shaper.reward_old.zero_()
 
@@ -351,32 +326,22 @@ class CronosWrapper:
     def set_backward_goals(self, objs, receps, goal="table", recep_prob=0.5, rng=None):
         """Open a backward (LSR reset) segment, choosing a goal per env.
 
-        This is the perturbation mechanism: instead of every reset segment
-        driving the object to the single canonical "on the table" state, a
-        fraction of envs are instead asked to place it on a **different
-        receptacle** than the forward task used. Both goals are reachable with
-        the existing task vocabulary — the receptacle variant is literally an
-        existing `put <obj> on <recep>` pair — so no new task string, no new
-        reward term, and no env change are involved.
-
-        How the receptacle variant works: swapping the env's target via
-        `set_current_task` makes the env's own `success` predicate mean "object
-        is on the other receptacle" and makes `get_language_instruction` emit
-        the matching sentence. So `RewardShaper` scores it with the FORWARD
-        branch (`success & is_src_obj_grasped`), not the `src_on_table` branch.
+        Perturbation: instead of always driving the object back to the table, some
+        envs are asked to place it on a receptacle other than the forward task's.
+        That variant is an existing `put <obj> on <recep>` pair: swapping the env's
+        target via `set_current_task` makes its `success` predicate and its
+        instruction follow, so `RewardShaper` scores it with the forward branch.
 
         Args:
             objs / receps: the currently active per-env task pair.
-            goal: "table" (historical LSR behaviour), "recep" (always the other
-                receptacle), or "mixed" (per-env draw with `recep_prob`).
+            goal: "table", "recep" (always the other receptacle), or "mixed"
+                (per-env draw with `recep_prob`).
             recep_prob: probability of the receptacle variant under "mixed".
-            rng: `random.Random` used for the draw. A dedicated instance, so
-                enabling this does not perturb the global RNG stream that the
-                scheduler and env pose sampling consume.
+            rng: `random.Random` used for the draw.
 
         Returns:
             (objs, receps) with the swapped receptacles substituted, so the
-            caller's rollout CSV records the task that actually ran.
+            caller records the task that actually ran.
         """
         from .reward import MODE_BACK_TABLE, MODE_BACK_RECEP
 
@@ -384,8 +349,7 @@ class CronosWrapper:
                            dtype=torch.long, device=self.device)
 
         if goal == "table":
-            # Byte-identical to the pre-perturbation path: no draw is made, so
-            # the RNG stream is untouched and existing runs reproduce exactly.
+            # No draw is made for the table goal.
             self.reward_shaper.set_mode(modes)
             self.reward_shaper.reward_old.zero_()
             return objs, receps
@@ -400,10 +364,7 @@ class CronosWrapper:
             if goal == "mixed" and rng.random() >= recep_prob:
                 continue                      # keep the table goal for this env
             current = receps[env_i] if env_i < len(receps) else None
-            # "different from the original task" — the whole point of the
-            # variant. An env with only one receptacle has no alternative and
-            # falls back to the table goal rather than re-issuing the forward
-            # task as its own reset.
+            # An env with one receptacle has no alternative: it keeps the table goal.
             candidates = [r for r in available[env_i] if r != current]
             if not candidates:
                 continue
@@ -412,11 +373,8 @@ class CronosWrapper:
 
         self.reward_shaper.set_mode(modes)
         if bool((modes == MODE_BACK_RECEP).any().item()):
-            # Re-targets the env for the swapped envs and leaves the others on
-            # their existing pair. Also zeroes reward_old, which every goal
-            # switch needs — the reward is a potential DIFFERENCE, so a stale
-            # `reward_old` emits a spurious spike on the first step of the new
-            # goal.
+            # Re-target the swapped envs. set_task also zeroes reward_old, which every
+            # goal switch needs: the reward is a potential difference.
             self.set_task(objs, new_receps)
         else:
             self.reward_shaper.reward_old.zero_()
@@ -428,34 +386,21 @@ class CronosWrapper:
         return self.get_obs_image()
 
     def begin_segment(self):
-        """Open a new measurement segment WITHOUT touching the scene.
+        """Open a new measurement segment without touching the scene.
 
-        Clears exactly the two pieces of per-segment bookkeeping that decide how
-        `success` / grasp get reported, and nothing else:
+        Clears the two pieces of per-segment bookkeeping that decide how `success`
+        and grasp are reported:
 
-        1. ``_elapsed_steps`` — `TimeLimitWrapper.step` recomputes
-           ``truncated = elapsed_steps >= max_episode_steps`` on EVERY step
-           (registration.py:160-168) and never auto-resets. Left at its previous
-           value, a continued segment is truncated from its very first step, so
-           `step()` emits ``info["episode"]`` on all `segment_len` steps instead
-           of once at the end — and the caller's `np.mean` over that
-           accumulation silently turns a terminal value into a time-average.
-        2. The latched grasp flags — `evaluate()` accumulates
-           ``is_src_obj_grasped`` / ``consecutive_grasp`` with ``|=``, and only
-           `reset_grasp_stats()` clears them, so otherwise they carry over from
-           the previous segment and monotonically saturate.
+        1. ``_elapsed_steps``: `truncated = elapsed_steps >= max_episode_steps` is
+           recomputed on every step and never resets by itself, so a continued
+           segment would be truncated from its first step.
+        2. The latched grasp flags (``is_src_obj_grasped`` / ``consecutive_grasp``),
+           which otherwise carry over from the previous segment.
 
-        Training gets both for free: `reset_robot()` (on by default in every
-        reset mode) zeroes `_elapsed_steps` and calls `reset_grasp_stats()` at
-        each segment boundary. Sequential eval deliberately does NOT reset the
-        robot — continuity across tasks is the thing it measures — so it needs
-        the bookkeeping half on its own. Poses, velocities and contact state are
-        untouched; only the counters defining the reporting window are cleared.
-
-        Note: because the robot is not reset, a gripper still holding the object
-        from the previous task re-latches `is_src_obj_grasped` on the first
-        `evaluate()` of the new segment. That is the honest state under
-        continuity, not a leak from the previous segment's history.
+        `reset_robot()` does both at every segment boundary; this is for callers
+        that do not reset the robot (EER off, sequential eval). Poses, velocities
+        and contacts are untouched. A gripper still holding the object re-latches
+        `is_src_obj_grasped` on the first `evaluate()` of the new segment.
         """
         unwrapped = self.env.unwrapped
         env_idx = torch.arange(0, self.num_envs, device=self.device)
@@ -474,36 +419,21 @@ class CronosWrapper:
         return self.get_obs_image()
 
     def set_task(self, objects, receptacles):
-        """Manually sets the current task for all environments.
-
-        AutoRL alignment: only zero reward_old on task switch.
-        Do NOT reset consecutive_grasp — it persists across task boundaries.
-        """
+        """Set the current task for all environments. Zeroes reward_old;
+        consecutive_grasp persists across task boundaries."""
         self.env.unwrapped.set_current_task(objects, receptacles)
         self.reward_shaper.reward_old.zero_()
 
     def get_env_state(self):
-        """snapshot the SAPIEN scene state (object/receptacle poses,
-        robot qpos/qvel, articulation kinematics) as a per-env tensor.
-
-        Used to preserve training state across an eval boundary in non-episodic
-        mode (`reset_mode=none`). Eval would otherwise call `env.reset(...)`
-        which re-randomizes object poses and re-poses the robot, breaking the
-        non-episodic continuity that the user opted into. Pair with
-        `set_env_state(state)` after eval.
-
-        Returns: per-env state tensor (passes through ManiSkill `BaseEnv.get_state`).
-        """
+        """Snapshot the scene state (object / receptacle poses, robot qpos / qvel)
+        as a per-env tensor, to restore with `set_env_state` after a training-time
+        eval in non-episodic mode."""
         return self.env.unwrapped.get_state()
 
     def set_env_state(self, state):
-        """restore a previously-snapshotted scene state.
-
-        Caller MUST re-apply the current training task via `set_task(...)` after
-        calling this — `set_state` restores poses but not the env's per-env
-        `select_*_ids` task tensors (those are populated by
-        `_initialize_episode_pre` on a normal reset path).
-        """
+        """Restore a state from `get_env_state`. The caller must re-apply the
+        current task with `set_task`: poses are restored, the per-env task tensors
+        are not."""
         self.env.unwrapped.set_state(state)
 
     def get_task_pool(self):

@@ -11,7 +11,7 @@ Three task ordering modes:
 
 Example config::
 
-    cronos_version: V0.99
+    cronos_version: V1.0
     task_order: sequential
     num_envs: 64
 
@@ -58,19 +58,19 @@ _KNOWN_TOP_KEYS = {
     "fan_out",  # sub-group fan-out (default True)
     "unsuitable_detector",  # HSR detector config (name + workspace AABB)
     "eval",  # standalone eval settings (evaluation/plan.py::EVAL_SETTING_SPEC)
-    # Legacy flat keys (still accepted for backward compat / CLI-only mode)
+    # Flat (group-less) keys
     "env_n", "env_m",
     "obj1_index", "obj2_index", "obj3_index",
     "plate1_index", "plate2_index", "plate3_index",
     "task_filter",
-    # policy / VLA overrides (mirrored into Args by main.py's YAML→Args loop).
+    # Policy / VLA overrides
     "policy", "vla_path", "vla_unnorm_key", "vla_lr", "vla_vhlr",
 }
 
 _KNOWN_GROUP_KEYS = {
     "name", "num_envs", "obj", "recep", "table", "background",
     "task_sequence", "eval_tasks",
-    # Legacy single-task format
+    # Single-task format
     "task",
 }
 
@@ -107,7 +107,7 @@ class CronosConfig:
     # flags by `evaluation.plan.resolve_eval_settings` (CLI wins).
     eval: Optional[dict] = None
 
-    # Legacy fields (populated when using old flat format or CLI-only)
+    # Flat-format fields
     env_n: Optional[int] = None
     env_m: Optional[int] = None
     obj1_index: Optional[int] = None
@@ -118,11 +118,7 @@ class CronosConfig:
     plate3_index: Optional[int] = None
     task_filter: Optional[List[Union[int, str]]] = None
 
-    # policy / VLA overrides — optional in YAML, propagated to `Args` by
-    # main.py's YAML→Args loop (CLI still wins). Lets a training config like
-    # `configs/spatialvla_2x2_train.yaml` pin the SpatialVLA policy / model
-    # path / `bridge_orig/1.0.0` unnorm key without forcing every command line
-    # to re-state them.
+    # Policy / VLA overrides, optional in YAML; a CLI flag still wins.
     policy: Optional[str] = None              # "openvla" | "spatialvla"
     vla_path: Optional[str] = None
     vla_unnorm_key: Optional[str] = None
@@ -333,12 +329,9 @@ def validate_config(config: CronosConfig, total_segments: Optional[int] = None):
                     f"V25: groups[{i}] has {n_eval} eval tasks and "
                     f"{n_train} unique train tasks. Requires n_eval_tasks % n_train_tasks == 0.")
 
-    # V20: max_reset warning (caller passes this if available)
-    # Handled externally in main.py since we don't have max_reset here.
 
-    # V30: `eval:` block — keys, value types and ranges. Scene-dependent checks
-    # (parallel schedule needs equal eval-task counts, enough permutations for
-    # num_sequences) run in `evaluation.plan.build_plan`, once tasks are resolved.
+    # V30: `eval:` block: keys, value types and ranges. Scene-dependent checks
+    # run in `evaluation.plan.build_plan`, once tasks are resolved.
     if config.eval is not None:
         if not isinstance(config.eval, dict):
             raise ValueError(f"V30: `eval:` must be a mapping, got {type(config.eval).__name__}")
@@ -360,10 +353,7 @@ def validate_config(config: CronosConfig, total_segments: Optional[int] = None):
 # ---------------------------------------------------------------------------
 
 def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
-    """Load and validate a YAML experiment config.
-
-    Supports both the new per-group format and the legacy flat format.
-    """
+    """Load and validate a YAML experiment config."""
     if yaml is None:
         raise ImportError("PyYAML is required for --config_path. pip install pyyaml")
 
@@ -396,10 +386,9 @@ def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
                 f"groups[{i}] has unknown keys: {g_unknown}. "
                 f"Valid: {sorted(_KNOWN_GROUP_KEYS)}")
 
-        # Legacy format: single "task" string → convert to new format
+        # Single `task` string per group
         if "task" in g and "task_sequence" not in g:
-            # Old format: groups: [{task: "put obj1 on recep1"}, ...]
-            # Infer obj/recep from global config or defaults
+            # obj / recep from the top-level indices or the defaults
             obj = g.get("obj", [raw.get("obj1_index", 7), raw.get("obj2_index", 2)])
             recep = g.get("recep", [raw.get("plate1_index", 1), raw.get("plate2_index", 2)])
             groups.append(GroupSpec(
@@ -414,7 +403,7 @@ def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
             ))
             continue
 
-        # New format: per-group obj, recep, task_sequence
+        # Per-group obj, recep, task_sequence
         obj = g.get("obj", [])
         recep = g.get("recep", [])
 
@@ -443,7 +432,7 @@ def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
             eval_tasks=eval_tasks,
         ))
 
-    # Resolve per-group num_envs: either from per-group fields or legacy top-level
+    # Per-group num_envs, or the top-level num_envs split equally
     group_total = sum(g.num_envs for g in groups)
     top_num_envs = raw.get("num_envs")
     if group_total > 0:
@@ -454,7 +443,7 @@ def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
                 f"num_envs ({group_total}). Remove top-level num_envs or fix the mismatch.")
         top_num_envs = group_total
     elif top_num_envs is not None and len(groups) > 0:
-        # Legacy: top-level num_envs only — split equally among groups
+        # Top-level num_envs only: split equally among groups
         if top_num_envs % len(groups) != 0:
             raise ValueError(
                 f"Top-level num_envs ({top_num_envs}) not divisible by "
@@ -479,7 +468,7 @@ def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
         groups=groups,
         unsuitable_detector=raw.get("unsuitable_detector"),
         eval=raw.get("eval"),
-        # Legacy
+        # Flat format
         env_n=raw.get("env_n"),
         env_m=raw.get("env_m"),
         obj1_index=raw.get("obj1_index"),
@@ -489,9 +478,7 @@ def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
         plate2_index=raw.get("plate2_index"),
         plate3_index=raw.get("plate3_index"),
         task_filter=task_filter,
-        # policy / VLA overrides — populated only if the YAML provides
-        # them. main.py's YAML→Args loop reads them with `not _cli_provided`
-        # so a CLI flag still wins.
+        # Policy / VLA overrides, when the YAML provides them
         policy=raw.get("policy"),
         vla_path=raw.get("vla_path"),
         vla_unnorm_key=raw.get("vla_unnorm_key"),
@@ -499,7 +486,7 @@ def load_cronos_config(path: Union[str, Path]) -> CronosConfig:
         vla_vhlr=raw.get("vla_vhlr"),
     )
 
-    # Run validation (total_segments not known at load time; caller validates V14 later)
+    # total_segments is not known here; the caller checks V14 later
     validate_config(config)
 
     return config

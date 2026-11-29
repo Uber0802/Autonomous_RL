@@ -1,20 +1,8 @@
 """Measure rollout throughput and GPU memory for one (policy, package stack).
 
-Why this exists
----------------
-The README documents peak memory per conda env (~40 GB on the lightweight
-OpenVLA stack, ~55 GB once transformers/peft are upgraded to serve SpatialVLA)
-but nothing about speed, and the memory figures were never broken down by
-phase. That makes "which package made this slower/fatter" unanswerable, and it
-is the question the four-env split exists to work around. This script produces
-the missing numbers in a form that is comparable across envs and against
-AutoRL.
-
-It drives the REAL training path — `CronosRunner.run_rollout`, including the
-mid-rollout PPO updates — rather than a simplified copy, so the numbers reflect
-what training actually costs and cannot drift away from it as the code changes.
-Timing is attached by wrapping the phase entry points, not by reimplementing
-them.
+Drives the real training path — `CronosRunner.run_rollout`, including the
+mid-rollout policy updates — with timing attached by wrapping the phase entry
+points, so the numbers are what training actually costs.
 
 What it reports
 ---------------

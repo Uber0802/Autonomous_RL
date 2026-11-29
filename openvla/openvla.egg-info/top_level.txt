@@ -1,3 +1,0 @@
-prismatic
-rlds_dataset_builder
-vla-scripts

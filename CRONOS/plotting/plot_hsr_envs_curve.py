@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hsr_need_common import load_groups, write_tables  # noqa: E402
 from plot_common import (CURVE_BAND_ALPHA, CURVE_LINEWIDTH, FLAT_BOX_ASPECT,  # noqa: E402
                          FLAT_FIGSIZE, default_colors, load_plot_config, new_curve_figure,
-                         save_curve_figure, style_curve_axes)
+                         save_figure, style_curve_axes)
 
 Y_LABEL = {"task": "envs needing HSR", "all": "envs with any obj / recep fallen"}
 
@@ -76,7 +76,7 @@ def draw(seg, cfg, out_dir, scope, series_sel, tag):
     ax.set_ylim(-0.02 * n_envs, 1.02 * n_envs)          # counts, not a 0-1 rate
     ax.set_yticks(range(0, n_envs + 1, max(1, n_envs // 4)))
     out = out_dir / f"{cfg.name}_hsr_envs{'' if scope == 'task' else '_all'}{tag}.png"
-    save_curve_figure(fig, out)
+    save_figure(fig, out)
     print(f"[hsr] wrote {out}", file=sys.stderr)
 
 

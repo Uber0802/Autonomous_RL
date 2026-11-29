@@ -42,6 +42,7 @@
     8.0,
     2.8
   ],
+  "rollout_axis": {"label_fontsize": 12, "tick_fontsize": 9},
   "rollout_ylim": {
     "lower": 0.0,
     "upper": null

@@ -5,8 +5,7 @@ backgrounds, task pool, fan-out — from the *training* config file. Resolution
 order for the file:
 
   1. `--config-path` on the command line
-  2. the snapshot training wrote next to the checkpoint (`experiment_config.yaml`,
-     written by `main.py` since this change)
+    2. the snapshot training wrote next to the checkpoint (`experiment_config.yaml`)
   3. the `config_path` recorded in the checkpoint's `run_config.yaml` /
      `run_config.json`, resolved against the CRONOS directory
 
@@ -167,8 +166,8 @@ def resolve_policy_args(args, argv, ckpt_dir: str, yaml_cfg=None) -> dict:
 
     The checkpoint's run_config is only trusted for a field when it was written
     by the same policy the eval resolves to — a run_config from an OpenVLA run
-    says nothing about SpatialVLA's unnorm key. Run configs from before the
-    `policy` field existed are OpenVLA runs.
+    says nothing about SpatialVLA's unnorm key. A run_config without a `policy`
+    field is an OpenVLA run.
     """
     from evaluation.plan import cli_flag_given
 

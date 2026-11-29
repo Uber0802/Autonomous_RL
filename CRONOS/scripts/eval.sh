@@ -19,29 +19,21 @@
 # argument override it. Resolved values land in <glob>/eval_plan.json before rollout.
 # Resume an interrupted eval:  ... - <cuda> 4 --eval-resume <old glob dir>
 #
-# Env is not set here either: eval_only.py takes env_id from the checkpoint's
-# training run_config (PickPlaceNxM-v1 when it has none); pass --env-id to override.
+# Env and policy are not set here: eval_only.py takes env_id, policy, vla_path,
+# vla_unnorm_key, vla_temperature_eval and vla_lora_rank from the checkpoint's
+# training run_config (then the config YAML, then defaults). Override any of
+# them with extra flags, e.g. for a checkpoint without a run_config:
+#   bash scripts/eval.sh <ckpt> - 0 4 --policy spatialvla
 #
 # StackCubeBridge-v1 also has the start-state domains `stacked` (target cube on
 # the source: reverse stack) and `close` (cubes 4.5 cm apart), e.g. single-task:
 #   bash scripts/eval.sh <ckpt> - 2 4 --eval-mode single --eval-rounds 0-3 \
 #       --eval-domains in_domain,out_of_domain,stacked,close
 #
-# Policy (OpenVLA or SpatialVLA) is not set here: eval_only.py takes policy,
-# vla_path, vla_unnorm_key, vla_temperature_eval and vla_lora_rank from the
-# checkpoint's training run_config (then the config YAML, then per-policy
-# defaults). Override any of them with extra flags, e.g. for a checkpoint without
-# a run_config:
-#   bash scripts/eval.sh <ckpt> - 0 4 --policy spatialvla
-#
-# Output directory: defaults to a sibling `eval/` of the checkpoint's run, i.e.
-# the eval lands inside the same run tree as the checkpoint it evaluates instead
-# of wherever the shell happened to be. Override with:
+# Output directory: an `eval/` directory next to the checkpoint's run.
+# Override with:
 #   RUN_OUT_DIR=/data/runs/my-eval bash scripts/eval.sh .../glob/episode_0128
 #
-# Previously this script passed no --wandb-dir at all, so eval_only.py fell
-# through to wandb's default root — and, depending on the installed wandb
-# version, on to $TMPDIR. See run_paths.py for why that was silent.
 #
 # This script must be run from the CRONOS directory.
 
@@ -69,9 +61,8 @@ fi
 
 # --- Run output directory ---
 # Default: <run>/eval, where <run> is the wandb run dir that owns the
-# checkpoint. $CKPT is .../wandb/run-<ts>-<id>/glob/episode_XXXX, so two levels
-# up is the run dir. If $CKPT does not follow that layout (e.g. a hand-placed
-# TestCheckpoint/seed0), fall back to ./eval_out under the CWD.
+# checkpoint ($CKPT is .../wandb/run-<ts>-<id>/glob/episode_XXXX). A checkpoint
+# outside that layout falls back to ./eval_out.
 _ckpt_abs="$(cd "$CKPT" && pwd)"
 _run_dir="$(dirname "$(dirname "$_ckpt_abs")")"
 if [ "$(basename "$(dirname "$_ckpt_abs")")" = "glob" ]; then

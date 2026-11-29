@@ -114,7 +114,7 @@ RESUME=/mnt/scratch/AutoRL_Dian/CRONOS_Reb/T320/wandb/run-20261116_094059-ow7mpp
 ########################################################################################
 # 5. Matched-reset comparison: T=80 @ 327,680 steps (episode_0064) has the same reset count
 #    (64 episodes x 64 envs = 4,096) as T=320 @ 1,310,720 steps. Same eval flags as section 2.
-#    Results feed doc/reb_result.md (python tools/reb_results.py).
+#    Results feed doc/results/stack_cube.md (python history/stack_cube_rebuttal/reb_results.py).
 ########################################################################################
 
 EVAL_FLAGS="--eval-mode single --eval-pose-sets 4 --eval-rounds 0-3 --eval-domains in_domain,out_of_domain,stacked,close"

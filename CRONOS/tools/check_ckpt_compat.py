@@ -2,21 +2,19 @@
 
 Why this exists
 ---------------
-CRONOS checkpoints are written by whichever env trained them, and the two envs
-do not agree on what `adapter_config.json` contains (see
-`SimplerEnv/simpler_env/policies/peft_compat.py` for the full story):
+Checkpoints are written by whichever package stack trained them, and the two
+stacks do not agree on what `adapter_config.json` contains (see
+`SimplerEnv/simpler_env/policies/peft_compat.py`):
 
 - `tf447` — transformers 4.47 / peft 0.14 — writes three `LoraConfig` fields
   that `tf440` — transformers 4.40.1 / peft 0.11.1 — has no field for.
 - `LoraConfig` is a dataclass, so peft 0.11.1 does not ignore them; it raises
   `TypeError: LoraConfig.__init__() got an unexpected keyword argument
-  'eva_config'` and the checkpoint is simply unreadable.
+  'eva_config'`.
 
 `load_peft_adapter` repairs that at load time, but only for keys whose saved
-value is provably inert. A key that is genuinely *set* still has to fail, and
-finding that out 40 minutes into a sequential eval over 197 checkpoints is a bad
-way to find it out. This script answers the same question up front, in a second,
-without loading a model — or peft, or torch.
+value is inert; a key that is genuinely set still fails. This script answers
+the same question up front, without loading a model, peft or torch.
 
 It is read-only: it opens `adapter_config.json` files and nothing else.
 

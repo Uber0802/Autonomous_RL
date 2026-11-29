@@ -61,7 +61,7 @@ def register_scene(spec: SceneSpec) -> SceneSpec:
     return spec
 
 
-# 1. Default flat table — matches / AutoRL exactly
+# 1. Default flat table
 register_scene(SceneSpec(
     name="flat_table_default",
     scene_setting="flat_table",

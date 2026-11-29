@@ -1,9 +1,10 @@
 #!/bin/bash
-# train.sh - CRONOS training: 3 horizons × 3 segments × 5 reset modes × 2 VLA policies.
+# train.sh - CRONOS training launcher.
 #
 # Usage: bash scripts/train.sh <mode> [seed] [cuda] [reset] [config] [vla] [eer] [algo] [perturb]
 #
 #   mode:   t80a|t80b|t80c | t320a|t320b|t320c | t1280a|t1280b|t1280c | t2560a|t2560b|t2560c
+#           T<n> = scene reset interval in steps; a/b/c = three chained runs
 #   seed:   random seed (default: 0)
 #   cuda:   GPU device (default: 3)
 #   reset:  normal|LSR|HSR|HSR+LSR|noep|noep+LSR (default: normal)
@@ -11,52 +12,32 @@
 #   vla:    openvla|spatialvla (default: openvla)
 #   eer:    on|off — End-Effector Reset (default: on)
 #   algo:   ppo|grpo|grpo-scene|grpo-task (default: ppo)
-#             ppo         actor-critic + GAE (unchanged)
+#             ppo         actor-critic + GAE
 #             grpo        critic-free, one group per segment (all envs)
-#                         (= AutoRL's compute_returns_grpo, bit-identical)
 #             grpo-scene  critic-free, one group per (segment, YAML group)
 #             grpo-task   critic-free, one group per (segment, fan-out sub-block)
-#           Fine-tune the std term with GRPO_STD_SCOPE=group|global|none; see the
-#           algorithm block below for the per-mode defaults and why they differ.
-#   perturb: off|recep|mixed (default: off) — needs a reset mode that includes
-#            LSR, i.e. reset ∈ {LSR, HSR+LSR, noep+LSR}
-#             off    LSR reset goal is always "put X on table" (unchanged)
-#             recep  reset goal is another receptacle, != the forward task's
+#           GRPO_STD_SCOPE=group|global|none overrides the std term (see the
+#           algorithm block below).
+#   perturb: off|recep|mixed (default: off) — needs a reset mode with LSR
+#             off    the LSR reset goal is always "put X on table"
+#             recep  the reset goal is another receptacle, != the forward task's
 #             mixed  per-env draw between the two; ratio via PERTURB_RECEP_PROB
 #
 # Reset modes (see README "Reset-mode legend"):
-#   normal    — standard episodic training (hard reset every episode)
-#   LSR       — Low-level State Reset: learn the backward policy
-#   HSR       — High-level State Reset: respawn fallen objects every task boundary
-#   HSR+LSR   — both respawn + backward learning
-#   noep      — HSR without episodic reset (reset_mode=none). NO LSR.
-#   noep+LSR  — HSR + LSR without episodic reset
+#   normal    — periodic reset: the scene is reset every episode (every T steps)
+#   LSR       — Learned Scene Reset: an auxiliary reset task ("put X on table")
+#               alternates with the forward tasks
+#   HSR       — Heuristic Scene Reset: at every task switch, respawn objects
+#               that fell off the table or left the workspace
+#   HSR+LSR   — both (`LSR+HSR` is also accepted)
+#   noep      — HSR without the periodic reset (HSR-only). No LSR.
+#   noep+LSR  — HSR + LSR without the periodic reset
 #
-# `noep` means "HSR but no episodic reset". It does NOT include LSR — that is
-# `noep+LSR`. The three-way HSR+LSR / noep / noep+LSR comparison separates "does
-# removing the episodic reset hurt" from "does learning a reset policy pay for
-# it", which is the whole reason both exist.
+# EER (End-Effector Reset) is independent of the reset mode: `on` returns the
+# gripper to its initial pose at every segment boundary; `off` (--no-reset-robot)
+# lets the arm carry its pose across segments and adds `-noEER` to the run tag.
 #
-# IMPORTANT — `noep` changed meaning. It used to expand to LSR+HSR+reset_mode=none,
-# i.e. what is now `noep+LSR`. Every run directory containing `-noep-` predates
-# that change and is a `noep+LSR` run under the current definition. The RUN_TAG
-# fragments of all three affected modes were renamed so no new run can collide
-# with a historical one:
-#       HSR+LSR -> HSRLSR      noep -> HSRnoep      noep+LSR -> HSRLSRnoep
-# `LSR+HSR` is still accepted as an input spelling of `HSR+LSR`, so existing
-# launch scripts keep working, but nothing emits it into a tag any more.
-#
-# EER (End-Effector Reset) is orthogonal to all five reset modes: it controls
-# whether the gripper is returned to its initial pose at every segment boundary
-# (`--reset-robot`, on by default in main.py). Turning it OFF gives a fully
-# continuous arm — nothing repositions the end effector between segments.
-#   on   — gripper resets every segment, in every reset mode (historical behavior)
-#   off  — arm carries its pose across segment boundaries (`--no-reset-robot`)
-# With eer=off the run tag gains a `-noEER` suffix so it lands in its own output
-# directory; eer=on keeps the existing tag byte-for-byte, so prior runs and
-# resume paths are unaffected.
-#
-# VLA policies (both run in the same conda env after `bash setup.sh all`):
+# VLA policies:
 #   openvla    — OpenVLA-7B + bridge_orig unnorm key
 #   spatialvla — SpatialVLA-4B-224-SFT-Bridge + bridge_orig/1.0.0
 #
@@ -77,23 +58,17 @@
 #   RESUME_SCENE=1             with RESUME, reset `noep` only: also put every
 #                              object back where the interrupted run left it (from its
 #                              segment_pose.csv; RESUME_SCENE_POSE=<csv> overrides)
-#   tools/resume_watchdog.py relaunches stopped runs this way.
+#   LEGACY_RNG=1               draw scenes and tasks from the global generators
+#   tools/resume_watchdog.py relaunches stopped runs with RESUME / MAX_EPISODES.
 #
-# Output directory: defaults to ./$RUN_TAG (created before launch, passed to
-# main.py as an ABSOLUTE --wandb-dir). Override with:
-#   RUN_OUT_DIR=/data/runs/my-run bash scripts/train.sh t320a 0 3
-# The run then writes to $RUN_OUT_DIR/wandb/run-<ts>-<id>/{files,glob}. The
-# legacy WANDB_DIR=... spelling still works but is discouraged — it is wandb's
-# own env var, so exporting it globally collapses every run into one directory.
+# Output directory: ./$RUN_TAG by default, or RUN_OUT_DIR=<dir>. The run writes
+# to $RUN_OUT_DIR/wandb/run-<ts>-<id>/{files,glob}.
 #
-# This script must be run from the CRONOS directory (it uses relative paths for
-# --config-path, PYTHONPATH and the default output dir); it checks and exits
-# with a clear message otherwise.
+# Run this script from the CRONOS directory.
 #
-# All values are PER-RUN (relative). max_reset = episodes × num_envs without HSR;
-# with HSR (HSR, HSR+LSR, noep, noep+LSR) it is episodes × segments_per_episode ×
-# num_envs, the worst case where every env is flagged at every boundary. The
-# "Resets (HSR)" column below is that bound for a 64-env config.
+# Budgets are per run. max_reset = episodes × num_envs without HSR; with HSR it
+# is episodes × segments_per_episode × num_envs (every env flagged at every
+# boundary). "Resets (HSR)" below is that bound for a 64-env config.
 #
 # ┌──────────┬──────────┬───────────────┬─────────────────┬─────────────┬──────────────┐
 # │ Segment  │ Episodes │ Steps (this)  │ Steps (cumul.)  │ Resets (ex) │ Resets (HSR) │
@@ -117,10 +92,7 @@
 
 set -e
 
-# --config-path, PYTHONPATH and the default output dir are all relative, so the
-# CWD has to be the CRONOS directory. Fail here rather than 20 minutes into a run
-# with a FileNotFoundError on the YAML, or with the output dir created in the
-# wrong place.
+# Every path below is relative to the CRONOS directory.
 if [ ! -f "main.py" ] || [ ! -d "configs" ]; then
   echo "ERROR: run this from the CRONOS directory (main.py and configs/ must be in \$PWD)."
   echo "       currently in: $(pwd)"
@@ -151,19 +123,16 @@ case $VLA in
     VLA_ARGS="--policy openvla --vla-path openvla/openvla-7b --vla-unnorm-key bridge_orig"
     ;;
   spatialvla)
-    # SpatialVLA pinned to the SFT-bridge SFT checkpoint; unnorm key MUST be
-    # `bridge_orig/1.0.0` so `get_action_stats` finds the right q01/q99.
+    # The SFT-bridge checkpoint needs the `bridge_orig/1.0.0` unnorm key.
     VLA_TAG="spatialvla"
     VLA_ARGS="--policy spatialvla --vla-path IPEC-COMMUNITY/spatialvla-4b-224-sft-bridge --vla-unnorm-key bridge_orig/1.0.0 --vla-temperature-eval 0.0"
     ;;
   *) echo "Unknown vla: $VLA"; echo "Valid: openvla|spatialvla"; exit 1 ;;
 esac
 
-# ENV_ID overrides the env (default unchanged). StackCubeBridge-v1 reads the
-# YAML group's obj / recep as cube colours (envs/stack_cube.py).
+# ENV_ID: PickPlaceNxM-v1 (default) or StackCubeBridge-v1 (the YAML obj / recep
+# are then cube colours, envs/stack_cube.py).
 ENV_ID="${ENV_ID:-PickPlaceNxM-v1}"
-# EVAL_INTERVAL overrides each mode's --eval-interval (in episodes; default
-# unchanged). E.g. T80 with 64 envs: 32 episodes = 163,840 steps per eval.
 ENV_ARGS="--env-id $ENV_ID $VLA_ARGS"
 
 # --- Horizon tag ---
@@ -176,12 +145,8 @@ case $MODE in
 esac
 
 # --- Reset mode → CLI flags ---
-# Each branch sets three things: the flags, the tag, and the two booleans
-# `_hsr_on` / `_lsr_on`. Everything downstream that depends on the mode
-# (max_reset budget, the perturbation precondition) is derived from those
-# booleans rather than from another list of mode names. Three such lists used to
-# exist and had already drifted apart from each other; a new mode now cannot be
-# added to one and forgotten in the others.
+# Each branch sets the flags, the tag and `_hsr_on` / `_lsr_on`; the reset
+# budget and the perturbation check below read those two.
 _LSR_ARGS="--enable-backward --backward-interval 1"
 _HSR_ARGS="--reset-unsuitable"
 _NOEP_ARGS="--reset-mode none"
@@ -194,48 +159,34 @@ case $RESET in
     ;;
   LSR)
     RESET_TAG="LSR"
-    # V0.4 concept fix: LSR = "learn the backward policy", NOT "reset the
-    # robot". Backward training has the policy alternate put-X-on-Y with
-    # lift-X-off-Y at each task switch (backward_interval=1 ≈ AutoRL paper
-    # default). Gripper reset per segment is a separate knob (--reset-robot)
-    # that's on by default in main.py Args and stays on across all modes.
+    # The policy alternates the forward task with a reset task at each task
+    # switch (backward_interval=1). The gripper reset is a separate switch (EER).
     RESET_ARGS="$_LSR_ARGS"
     _lsr_on=1
     ;;
   HSR)
     RESET_TAG="HSR"
-    # HSR = High-level State Reset = respawn fallen objects at every task
-    # boundary. Orthogonal to LSR (backward learning) and to --reset-robot
-    # (gripper reset, default on).
+    # Respawn unsuitable objects at every task boundary.
     RESET_ARGS="$_HSR_ARGS"
     _hsr_on=1
     ;;
   HSR+LSR|LSR+HSR)
-    # `LSR+HSR` is the historical spelling, still accepted. Both emit the
-    # `HSRLSR` tag; nothing emits `LSR+HSR` any more.
     RESET_TAG="HSRLSR"
-    # HSR (respawn fallen objects) + LSR (backward learning). --reset-robot
-    # stays at its Args default (True) so the gripper still resets per segment.
     RESET_ARGS="$_HSR_ARGS $_LSR_ARGS"
     _hsr_on=1
     _lsr_on=1
     ;;
   noep)
     RESET_TAG="HSRnoep"
-    # noep = HSR + non-episodic continuity (no env.reset between episodes), and
-    # deliberately NO LSR. Nothing here returns a successfully PLACED object to
-    # its initial state — HSR only respawns actors the detector flags as fallen
-    # or out of bounds — so the start-state distribution drifts toward
-    # already-satisfied tasks over training. main.py warns about this at
-    # startup: start states drift toward already-satisfied tasks, which inflates metrics.
+    # HSR without the periodic reset, and no LSR. HSR only respawns what its
+    # detector flags, so nothing returns a successfully placed object to its
+    # initial state (main.py warns at startup).
     RESET_ARGS="$_HSR_ARGS $_NOEP_ARGS"
     _hsr_on=1
     ;;
   noep+LSR)
     RESET_TAG="HSRLSRnoep"
-    # noep + LSR: the backward segment's "put X on table" goal is the only
-    # mechanism in the system that restores the initial condition, so this is
-    # the mode `noep` should be compared against.
+    # HSR + LSR without the periodic reset.
     RESET_ARGS="$_HSR_ARGS $_LSR_ARGS $_NOEP_ARGS"
     _hsr_on=1
     _lsr_on=1
@@ -248,18 +199,13 @@ case $RESET in
 esac
 
 # --- EER (End-Effector Reset) → --reset-robot toggle ---
-# Orthogonal to $RESET: it decides whether the gripper returns to its initial
-# pose at each segment boundary. main.py defaults --reset-robot to true, so "on"
-# needs no flag and the emitted command line stays identical to before this
-# option existed.
+# `on` needs no flag: --reset-robot is main.py's default.
 case $EER in
   on)
     EER_TAG=""
     EER_ARGS=""
     ;;
   off)
-    # Tag only in the off case, so every existing run directory name, wandb dir
-    # and resume path is unchanged for the default.
     EER_TAG="-noEER"
     EER_ARGS="--no-reset-robot"
     ;;
@@ -267,37 +213,27 @@ case $EER in
 esac
 
 # --- Algorithm (PPO / GRPO) ---
-# Orthogonal to every reset knob above. `ppo` emits no flag and no tag, so a
-# command line that omits this argument is byte-identical to before the option
-# existed — same precedent as EER.
+# `ppo` emits no flag and no tag.
 #
-# The three GRPO modes differ only in what counts as one group. All three are
-# scoped to a single segment, so they form a clean nesting. Sizes in brackets are
-# for four_group_sequential_2x2 (64 envs = 4 YAML groups x 16 envs, 4 unique
-# tasks per group):
-#   grpo        [64] group = one segment, every env. This is exactly what AutoRL
-#                    normalizes over — its `train_grpo` runs on a buffer holding
-#                    a single segment of num_envs trajectories. Verified
-#                    bit-identical, so numbers stay comparable to AutoRL /
-#                    RL4VLA GRPO baselines.
-#   grpo-scene  [16] group = (segment, YAML group). Same objects, receptacles
-#                    and background overlay; tasks may differ within the group.
-#   grpo-task   [4]  group = (segment, fan-out sub-block). Only envs that ran
-#                    the SAME (object, receptacle) in the SAME segment.
-# Group width is `group_num_envs / n_unique_tasks` for task scope, so it depends
-# on the config: 4 here, 8 for two_group_sequential_2x2, 16 for the one_group
-# configs. main.py prints the actual sizes at startup and warns below 8.
+# The GRPO modes differ in what counts as one group, always within one
+# segment. Sizes for four_group_sequential_2x2 (64 envs = 4 YAML groups x 16
+# envs, 4 unique tasks per group):
+#   grpo        [64] every env of the segment
+#   grpo-scene  [16] (segment, YAML group): same objects, receptacles and
+#                    background; tasks may differ within the group
+#   grpo-task   [4]  (segment, fan-out sub-block): envs that ran the same
+#                    (object, receptacle) in the same segment
+# Task-scope width is group_num_envs / n_unique_tasks: 4 here, 8 for
+# two_group_sequential_2x2, 16 for the one_group configs. main.py prints the
+# sizes at startup and warns below 8.
 #
-# --grpo-std-scope defaults differ per mode on purpose:
-#   grpo        -> group  : with one batch-wide group the std is a stable global
-#                           scale factor, and it is what AutoRL does.
-#   grpo-scene  -> global \  per-group std doubles as a per-group WEIGHT. Once
-#   grpo-task   -> global /  the group is a handful of envs that weight is
-#                           noise-dominated and biased toward imbalanced groups.
-#                           `global` centres per group but scales by the whole
-#                           update's std: bias gone, gradient scale unchanged.
-# Override any of them with GRPO_STD_SCOPE=group|global|none (tagged when it
-# differs from the mode's default so runs land in separate directories).
+# --grpo-std-scope default per mode:
+#   grpo        -> group   one batch-wide group, so its std is a global scale
+#   grpo-scene  -> global  with small groups a per-group std acts as a noisy
+#   grpo-task   -> global  per-group weight; `global` centres per group and
+#                          scales by the whole update's std
+# GRPO_STD_SCOPE=group|global|none overrides it (and is added to the run tag
+# when it differs from the mode's default).
 case $ALGO in
   ppo)
     ALGO_TAG=""
@@ -322,24 +258,13 @@ case $ALGO in
   *) echo "Unknown algo: $ALGO"; echo "Valid: ppo|grpo|grpo-scene|grpo-task"; exit 1 ;;
 esac
 
-# --- Perturbation (arXiv:2004.12570 §4.1), via the LSR reset goal ---
-# A reset policy that always drives the object back to the SAME canonical state
-# keeps the forward policy's start-state distribution narrow — the exact failure
-# the paper identifies. Widening it here means letting the reset segment
-# sometimes place the object on a DIFFERENT receptacle instead of on the table.
-# Both goals use tasks that already exist in the pool, so there is no new task
-# string, no new reward term and no env change: swapping the target receptacle
-# makes the env's own `success` predicate and language instruction follow.
-#
-#   off    always "put X on table" (historical LSR). Default; emits no flag and
-#          no tag, and does not even draw from the RNG, so the command line and
-#          the numerics are identical to before this option existed.
+# --- Perturbation, via the LSR reset goal ---
+#   off    always "put X on table"; emits no flag and no tag
 #   recep  always another receptacle, chosen != the forward task's
 #   mixed  per-env, per-reset-segment draw between the two
-#
-# Requires LSR (--enable-backward), i.e. reset ∈ {LSR, HSR+LSR, noep+LSR};
-# main.py errors out otherwise. Envs with only one receptacle fall back to the
-# table goal. Tune the mixed ratio with PERTURB_RECEP_PROB (default 0.5).
+# Needs LSR (--enable-backward): reset = LSR | HSR+LSR | noep+LSR. Envs with one
+# receptacle fall back to the table goal. PERTURB_RECEP_PROB sets the mixed
+# ratio (default 0.5).
 case $PERTURB in
   off)
     PTB_TAG=""
@@ -357,9 +282,8 @@ case $PERTURB in
   *) echo "Unknown perturb: $PERTURB"; echo "Valid: off|recep|mixed"; exit 1 ;;
 esac
 
-# Keyed off `_lsr_on`, not off a list of mode names: main.py rejects
-# --backward-goal without --enable-backward, but only after the 7B VLA has
-# loaded, so the same condition is checked here from the same source of truth.
+# main.py rejects --backward-goal without --enable-backward, but only after
+# the model has loaded; check it here first.
 if [ "$PERTURB" != "off" ] && [ "$_lsr_on" -eq 0 ]; then
   echo "perturb=$PERTURB needs LSR (the reset segment it perturbs), and"
   echo "reset='$RESET' does not include it."
@@ -378,11 +302,10 @@ if [ -n "$_std_default" ]; then
   [ "$_std" != "$_std_default" ] && ALGO_TAG="${ALGO_TAG}-std${_std}"
 fi
 
-# Derive config name from filename (e.g. configs/one_group_sequential_3x3.yaml → one_group_sequential_3x3)
+# Config name from the file name (configs/one_group_sequential_3x3.yaml -> one_group_sequential_3x3)
 CONFIG_NAME=$(basename "$CONFIG" .yaml)
-# RNG: scene and task draw from separate keyed streams (default). LEGACY_RNG=1
-# restores the pre-V0.99 global-generator draws, e.g. to reproduce an older run
-# bit-exactly; tagged so it never shares a directory with a default run.
+# RNG: scenes and tasks draw from separate keyed streams. LEGACY_RNG=1 draws
+# them from the global generators instead (tagged in the run name).
 RNG_ARGS=""
 RNG_TAG=""
 if [ "${LEGACY_RNG:-0}" = "1" ]; then
@@ -403,6 +326,8 @@ RESUME_ARGS=""
 if [ -n "$RESUME" ]; then
   [ -d "$RESUME" ] || { echo "RESUME not found: $RESUME"; exit 1; }
   RESUME_ARGS="--resume-from \"$RESUME\""
+  # A resumed b / c run loads RESUME itself, so it needs no separate CKPT.
+  [ -n "$CKPT" ] || CKPT="$RESUME"
 fi
 # RESUME_SCENE=1 (reset=noep only): also put every object back where the
 # checkpoint's run left it (from <RESUME>/../segment_pose.csv) instead of the
@@ -417,20 +342,11 @@ if [ "${RESUME_SCENE:-0}" = "1" ]; then
 fi
 
 # --- Run output directory ---
-# Overridable with RUN_OUT_DIR=... (or the legacy WANDB_DIR=..., kept so existing
-# launch scripts keep working). Prefer RUN_OUT_DIR: WANDB_DIR is wandb's own
-# environment variable, so exporting it globally for one run silently collapses
-# every other run into the same directory.
+# RUN_OUT_DIR=... overrides it (WANDB_DIR is also read).
 RUN_OUT_DIR="${RUN_OUT_DIR:-${WANDB_DIR:-${RUN_TAG}}}"
 
-# Must be ABSOLUTE and must EXIST before python starts. wandb resolves a
-# relative root against the CWD, and — depending on the installed wandb version —
-# silently redirects the entire run to $TMPDIR when the directory does not exist
-# or is not writable, emitting only a termwarn that is lost in SAPIEN's startup
-# output. Everything the run produces (CSVs, checkpoints, videos) then lands in
-# /tmp and is gone at the next reboot. `main.py` re-checks this via
-# `run_paths.prepare_wandb_dir` / `verify_run_dir`; doing it here too means the
-# failure surfaces before a 7B model is loaded.
+# Absolute, and created before python starts: wandb redirects a run to the
+# temp dir when its root does not exist or is not writable (see run_paths.py).
 case "$RUN_OUT_DIR" in
   /*) ;;
   *)  RUN_OUT_DIR="$(pwd)/$RUN_OUT_DIR" ;;
@@ -438,15 +354,10 @@ esac
 mkdir -p "$RUN_OUT_DIR"
 echo "[train.sh] run output dir: $RUN_OUT_DIR"
 
-# --- Per-segment max_reset (relative, = max_episodes x num_envs) ---
-# Without HSR (normal / LSR): only hard resets at episode boundaries
-# → ep × num_envs. With HSR (`_hsr_on`): HSR can fire at EVERY segment boundary
-# on EVERY env, so the worst-case upper bound is
-# max_episodes × (episode_len / segment_len) × num_envs — i.e. all segment
-# boundaries × all envs flagged. Earlier code used a flat ×5 multiplier that was
-# correct for T80 (1 segment / ep) but ~3× too small for T1280 (16 segments /
-# ep), causing premature "max_reset exceeded" stops mid-training.
-# Extract total num_envs from config (sum of per-group num_envs).
+# --- max_reset for this run ---
+# Without HSR: one reset per env per episode. With HSR: the upper bound where
+# every env is flagged at every segment boundary.
+# num_envs = sum of the config's per-group num_envs.
 _num_envs=$(python3 -c "
 import yaml, sys
 cfg = yaml.safe_load(open('$CONFIG'))

@@ -142,40 +142,26 @@ class CronosReplayBuffer:
     def compute_grpo_returns(self, group_ids=None, fix=True, std_scope="group"):
         """GRPO returns/advantages — the critic-free counterpart of `compute_gae`.
 
-        Port of AutoRL `SeparatedReplayBuffer.compute_returns_grpo`
-        (`AutoRL/SimplerEnv/simpler_env/utils/replay_buffer.py:107-122`), with
-        the grouping and the std term made explicit instead of hard-wired.
-
-        The normalization is **step-level**, not trajectory-level: individual
-        `r_t` entries are centred/scaled, then accumulated into an *undiscounted*
-        reward-to-go. So `buffer_gamma` and `buffer_lambda` are unused here, and
-        the advantage varies along a trajectory. This matches AutoRL exactly.
+        The normalization is step-level, not trajectory-level: individual `r_t`
+        entries are centred/scaled, then accumulated into an undiscounted
+        reward-to-go. `buffer_gamma` and `buffer_lambda` are unused here, and the
+        advantage varies along a trajectory.
 
         Args:
             group_ids: per-slot group id, length `num_env` (the filled slot
                 count), or None for one global group. Slot `k` is segment
-                `k // num_envs`, env `k % num_envs`, so the caller decides
-                whether "same group" means same task, same scene (YAML group),
-                or the whole batch — see `CronosRunner._grpo_group_ids`. None
-                reproduces AutoRL, which does no grouping.
-            fix: AutoRL's `alg_grpo_fix`. True → compute the statistics from the
-                **non-zero** rewards only and leave the zeros untouched. The
-                shaped reward is a potential *difference* (`envs/reward.py`), so
-                most steps are exactly 0; including them would drag the mean to
-                ~0 and inflate the std by the sparsity ratio rather than by
-                anything about the policy.
+                `k // num_envs`, env `k % num_envs`; the caller decides what a
+                group is (`CronosRunner._grpo_group_ids`).
+            fix: True -> compute the statistics from the non-zero rewards only
+                and leave the zeros untouched. The shaped reward is a potential
+                difference (`envs/reward.py`), so most steps are exactly 0.
             std_scope: what to divide the centred rewards by.
-                ``"group"``  — that group's own std (AutoRL / textbook GRPO).
+                ``"group"``  — that group's own std.
                 ``"global"`` — the std over the whole update, so groups are
                                centred independently but weighted equally.
                 ``"none"``   — no division (centring only).
-                The short version of the trade-off is
-                that per-group std doubles as a per-group *weight*, which is
-                harmless when the group is the whole batch and distorting when
-                the group is a handful of envs.
 
-        Writes `returns` and `advantages` in place over `[:, :num_env]`; shapes
-        are unchanged, so `feed_forward_generator` needs no changes.
+        Writes `returns` and `advantages` in place over `[:, :num_env]`.
         """
         if std_scope not in ("group", "global", "none"):
             raise ValueError(
@@ -210,15 +196,11 @@ class CronosReplayBuffer:
             block = norm[:, cols]                          # fancy index → copy
             mask = stat_mask[:, cols]
             vals = rewards[:, cols][mask]
-            # A group whose rewards are all exactly zero has nothing to compare.
-            # Leave it at zero (no gradient) rather than dividing by an empty
-            # mean/std, which is a nan and a RuntimeWarning. AutoRL only ever
-            # takes the whole batch so it never hits this; per-task groups do,
-            # routinely, early in training.
+            # A group whose rewards are all exactly zero has nothing to compare:
+            # leave it at zero (no gradient).
             if vals.size == 0:
                 continue
-            # In-place, in this order, to stay bit-identical to AutoRL's
-            # `rn[rn != 0] -= mean` / `/= std` on a float32 array.
+            # Centre, then scale, the non-zero entries (float32, in place).
             sub = block[mask]
             sub -= vals.mean()
             if std_scope == "group":
@@ -228,7 +210,7 @@ class CronosReplayBuffer:
             block[mask] = sub
             norm[:, cols] = block
 
-        # Undiscounted, mask-terminated reward-to-go (AutoRL: no gamma).
+        # Undiscounted, mask-terminated reward-to-go.
         acc = 0
         for step in reversed(range(self.ep_len)):
             acc = norm[step] + self.masks[step + 1, :n] * acc

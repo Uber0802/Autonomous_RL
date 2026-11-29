@@ -10,8 +10,7 @@ Design notes:
 - ID and OOD eval rows live in the *same* `eval_success.csv`, distinguished by
   the `eval_kind` column. `eval_kind` examples: `in_domain`, `out_of_domain`,
   `sequential_seq0`, ...
-- `scene` column is always present. In M0..M3 it is a constant sentinel
-  (`"default"`); M4 wires real scene names into it as a drop-in data change.
+- `scene` column is always present (`"default"` when no scene is named).
 - An in-memory `eval_history` buffer keyed by `(eval_kind, task)` feeds the
   wandb `line_series` overlay. On instantiation, if `eval_success.csv` already
   exists (relaunched from the same glob_dir) the buffer is rebuilt from it, so
@@ -47,28 +46,20 @@ EVAL_FIELDS: Tuple[str, ...] = (
     "obj_grasped",
 )
 
-# Per-env, per-segment rollout record — the training-time counterpart of
-# `eval_success.csv`. One row per (episode, segment, env). Deliberately shares
-# the dual x-axis columns (`total_steps` / `total_resets`) so rollout and eval
-# curves can be plotted against the same axis without a join.
+# Per-env, per-segment rollout record, the training-time counterpart of
+# `eval_success.csv`: one row per (episode, segment, env), with the same
+# `total_steps` / `total_resets` x-axis columns.
 #
-# `success` / `consecutive_grasp` / `is_src_obj_grasped` use the *identical*
-# definition as eval: the value at the segment's final step, with the grasp
-# flags latched within that segment only. Training gets this for free because
-# `reset_robot()` clears `_elapsed_steps` and the grasp latches every segment;
-# sequential eval needs `CronosWrapper.begin_segment()` to match.
+# `success` / `consecutive_grasp` / `is_src_obj_grasped` are defined as in
+# eval: the value at the segment's final step, with the grasp flags latched
+# within that segment only.
 #
-# The three value columns answer different questions and are all kept:
-#   reward_sum        — Σ r_t, the raw shaped signal PPO consumed. Because
-#                       `RewardShaper` emits a potential *difference*, this
-#                       telescopes to (potential_end - potential_start); useful
-#                       for reconciling against the buffer, misleading alone.
-#   return_discounted — Σ γ^t r_t over the same rewards. Plain Monte-Carlo, no
-#                       bootstrap: "what did this segment earn".
-#   return_gae        — the buffer's GAE return (advantage + value), i.e. what
-#                       the critic actually regresses onto. Pairs with
-#                       `value_mean` / `advantage_mean` and with the
-#                       `value_explained_variance` PPO scalar.
+#   reward_sum         sum of r_t, the shaped reward the policy update consumed
+#                      (a potential difference, so it telescopes)
+#   return_discounted  sum of gamma^t r_t over the same rewards, no bootstrap
+#   return_gae         the buffer's GAE return (advantage + value), what the
+#                      critic regresses onto; pairs with `value_mean` /
+#                      `advantage_mean`
 ROLLOUT_FIELDS: Tuple[str, ...] = (
     "episode",
     "segment",
@@ -156,14 +147,8 @@ class SuccessRecorder:
                 pass  # fsync may fail on some tmpfs; not critical
 
     def log_rollout_segments(self, rows: List[Dict[str, object]]) -> None:
-        """Append per-env rollout rows for one or more completed segments.
-
-        Batched rather than row-at-a-time: a segment produces `num_envs` rows at
-        once and the caller flushes a whole PPO update's worth, so one open/
-        fsync per flush instead of 64+ keeps this off the rollout's critical
-        path. Unknown keys are dropped and missing ones written empty, so adding
-        a column to `ROLLOUT_FIELDS` never breaks an existing caller.
-        """
+        """Append per-env rollout rows for one or more completed segments. Unknown
+        keys are dropped and missing ones written empty."""
         if not rows:
             return
         self._ensure_header(self.rollout_csv_path, ROLLOUT_FIELDS)

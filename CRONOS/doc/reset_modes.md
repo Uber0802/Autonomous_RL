@@ -80,7 +80,7 @@ keep working, but nothing emits them into a tag any more.
 
 Consequences to be aware of:
 
-- A `plot_config.json` mixing `-noep-` runs with new `-HSRnoep-` runs is
+- A plot config mixing `-noep-` runs with new `-HSRnoep-` runs is
   comparing two different conditions. Old `-noep-` belongs in a `noep+LSR`
   group.
 - `CKPT=` resume paths pointing into old `-noep-` directories still work — the

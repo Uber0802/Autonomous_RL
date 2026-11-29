@@ -1,32 +1,15 @@
 """CRONOS — run output directory resolution.
 
-`wandb.init(dir=X)` does **not** guarantee the run lands under `X`. Both wandb
-generations silently fall back to the system temp directory instead of raising:
+`wandb.init(dir=X)` does not guarantee the run lands under `X`: when `X` does
+not exist or is not writable, wandb falls back to the system temp directory
+with only a warning, and the run's CSVs, checkpoints and videos end up in
+`/tmp`.
 
-- wandb < ~0.17 (`wandb/old/core.py::wandb_dir`) never creates `X`. It calls
-  ``os.access(root_dir, os.W_OK)``, which is False for a path that does not
-  exist yet, and then rewrites the path to ``tempfile.gettempdir()/wandb/``.
-  A relative, not-yet-created directory — exactly what `scripts/train.sh`
-  passes — therefore *always* took this branch.
-- wandb >= ~0.17 (`wandb/sdk/wandb_init.py::try_create_root_dir`) does
-  ``os.makedirs(exist_ok=True)`` first, but still falls back to
-  ``tempfile.gettempdir()`` on any `OSError` or if the result is not R+W.
+- `prepare_wandb_dir` creates the directory and returns an absolute path.
+- `verify_run_dir` checks after `wandb.init` that the run landed where it was
+  asked to, and raises otherwise.
 
-Both only emit a `termwarn`, which is trivially lost in the SAPIEN /
-transformers startup noise. The run then writes every CSV, checkpoint and video
-into `/tmp`, where the next reboot removes them.
-
-`setup.sh` installs `wandb` unpinned, so a given machine may have either
-generation. This module makes the outcome version-independent:
-
-- `prepare_wandb_dir` creates the directory and returns an **absolute** path, so
-  neither the "doesn't exist" nor the "relative to a CWD that moved" failure
-  mode can trigger.
-- `verify_run_dir` checks *after* `wandb.init` that the run actually landed
-  where it was asked to, and raises if wandb fell back anyway.
-
-Shared by `main.py` and `eval_only.py`; both had the same unchecked
-`wandb_kwargs["dir"] = args.wandb_dir` assignment.
+Shared by `main.py` and `eval_only.py`.
 """
 
 from __future__ import annotations

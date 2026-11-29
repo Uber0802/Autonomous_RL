@@ -588,12 +588,9 @@ class StackCubeBridge(BasePickPlace):
         on top  6 + (gripper openness + (1 - tanh(10 v + w))) / 2      [6, 7]
         success 8   (success_strict: on top, released, static)
 
-        NOT the training reward: CronosWrapper uses envs/reward.py
-        RewardShaper on `success`. Kept for comparison. Its top stage keys on
-        `success_strict`, whose "static" test is noisy on the GPU sim (a
-        released stack can keep rocking above 1 cm/s): in a scripted
-        pick-and-stack, 11/16 envs stacked (`success`) but only 4/16 were
-        `success_strict` 1.2 s after release.
+        NOT the training reward: CronosWrapper uses envs/reward.py RewardShaper on
+        `success`. The top stage keys on `success_strict`, whose "static" test is
+        noisy on the GPU sim (a released stack can keep rocking above 1 cm/s).
 
         Differences from ManiSkill: the gripper is the finger midpoint (no
         `tcp` link on this WidowX), and openness is normalised by the WidowX

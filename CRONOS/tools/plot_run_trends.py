@@ -175,13 +175,9 @@ def _wandb_history(entity: str, project: str, run_id: str):
 def _wandb_history_chain(entity: str, project: str, run_ids):
     """Concatenate wandb histories across multiple runs in order.
 
-    Used when a training run is RESUMED (`--resume-from`) — each resume
-    spawns a fresh wandb run, so a 32→128-ep extension lives in TWO runs
-    (the original ep 1-32 + the +96-ep extension ep 33-128). Passing both
-    run ids in order yields one combined history sorted by `episode`.
-
-    The display name is taken from the FIRST run id (typically the
-    fresh-from-base run); episodes from later runs are appended as-is.
+    Used when a training run is resumed (`--resume-from`): each resume starts a
+    new wandb run. Passing the run ids in order yields one combined history
+    sorted by `episode`; the display name is taken from the first run id.
     """
     run_ids = [r for r in run_ids if r]
     if not run_ids:
@@ -224,11 +220,10 @@ def _per_task_rollout_series(history, metric_suffix: str, x_key: str = "episode"
     """Return {task_slug: (xs, values)} for the per-task rollout metric.
 
     `x_key` selects the x-axis: `"episode"` (1, 2, …, max_episodes) or
-    `"total_steps"` (cumulative env-steps = `num_envs × episode_len × N`,
-    the unit `wandb.log(...)` ships as `total_steps` from main.py:1095).
+    `"total_steps"` (cumulative env-steps = `num_envs × episode_len × N`).
 
-    Mirrors the `rollout/<task_slug>/<metric>` keys main.py writes at the
-    wandb.log site (slashes/spaces in task names replaced with `_`).
+    Mirrors the `rollout/<task_slug>/<metric>` keys main.py logs (slashes and
+    spaces in task names replaced with `_`).
     """
     out = {}                                              # task_slug -> {x: value}
     for h in history:
@@ -433,19 +428,16 @@ def render_per_task(run_dir: Path, max_episodes: int, out_path: Path,
                     extra_eval_csvs: list | None = None):
     """Per-task breakdown of `Task performance: success & grasp`.
 
-    Companion to `render(...)` — one panel per (obj, recep) pair the
-    rollout sees (the 4 panels of the Minimal single-group 2x2 scene), each
-    showing the same 4 lines as the main dashboard's task-performance panel:
-    rollout succ + grasp (5-ep MA + raw faint) and eval ID + OOD success.
+    Companion to `render(...)`: one panel per (obj, recep) pair the rollout
+    sees, each showing the same 4 lines as the main dashboard's
+    task-performance panel: rollout succ + grasp (5-ep MA + raw faint) and eval
+    ID + OOD success.
 
-    X-axis is **rollout steps** (`total_steps` from `wandb.log(...)` at
-    main.py:1095 — cumulative env-steps = `num_envs × episode_len × N`)
-    so each tick corresponds to a fixed amount of environment interaction
-    regardless of `num_envs`/`episode_len` configuration changes.
+    X-axis is rollout steps (`total_steps`, cumulative env-steps), so each tick
+    is a fixed amount of environment interaction.
 
     Resume support: see `render(...)` — pass prior wandb run ids and
-    glob `eval_success.csv` paths via `extra_run_ids` / `extra_eval_csvs`
-    so the chained x-axis covers ep 1 … ep<max>.
+    `eval_success.csv` paths via `extra_run_ids` / `extra_eval_csvs`.
     """
     if run_id is None:
         try:

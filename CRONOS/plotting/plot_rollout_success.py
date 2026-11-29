@@ -1,87 +1,56 @@
-"""Per-segment (per-80-step) rollout success rate, straight from `rollout_success.csv`.
+"""Rollout success rate per segment, from `rollout_success.csv`.
 
-`rollout_success.csv` has one row per (episode, segment, env) and is written at
-every `task_len` boundary — 80 steps by default — so a "per-80" curve is the
-file's native granularity: no resampling, no interpolation. Each plotted point is
-the mean over the `num_envs` rows of one segment.
+`rollout_success.csv` has one row per (episode, segment, env), written at every
+`task_len` boundary (80 steps by default). Each plotted point is the mean over
+one segment's `num_envs` rows; no resampling.
 
     python plotting/plot_rollout_success.py --run-dir <RUN_OUT_DIR>/wandb/run-*/glob
-
-Why the `direction` filter defaults to `forward`
-------------------------------------------------
-Under a reset mode that includes LSR — `LSR`, `HSR+LSR`, `noep+LSR` — the
-segments alternate between the forward task and a reset goal, and the env's
-`success` predicate means something different in each (see
-`doc/data_schemas.md`). Modes without LSR, bare `noep` included, log every row
-as `forward`, so the default filter below costs them nothing:
-
-    forward         success = the scheduler's task was completed
-    backward        goal is "put X on table" but success still scores the
-                    FORWARD pair, so it is 0 by construction
-    backward_recep  the target receptacle was swapped, so success means the
-                    object reached THAT receptacle
-
-Averaging them together produces a ~50% collapse that is a pure artifact of the
-alternation. `--direction forward` is therefore the default; `--direction all`
-plots each direction as its own series so the alternation is visible rather than
-silently folded in.
-
-Comparing several experiments
------------------------------
-`--config plot_runs.json` aggregates each group's series into a mean ± spread
-band. A series may be a **resume chain** — several run dirs stitched into one
-continuous line. See `plotting/plot_common.py` for the schema.
-
     python plotting/plot_rollout_success.py --config plotting/configs/plot_runs_example.json
 
-It writes a figure set, not one figure:
+The figures use the shared curve style of `plot_common.py` (size, type, grid,
+line width, ±std band, group colours), as the eval success figures do.
 
-    <name>_rollout_success.png            all groups, one hue each, drawn whole
-    <name>_rollout_success_<group>.png    one group, split at ITS OWN resets
+`--direction` (default `forward`)
+---------------------------------
+Under a reset mode with LSR (`LSR`, `HSR+LSR`, `noep+LSR`) segments alternate
+between the forward task and a reset goal, and `success` means something
+different in each:
 
-The per-group figures are the reason for the split. A training curve is not one
-continuous experiment: every reset re-randomizes the batch, so the rate the
-policy reaches *within* an inter-reset stretch and the trend *across* stretches
-are different quantities, and one unbroken line hides the difference — a
-within-stretch climb followed by the reset's drop reads as noise. Each piece
-gets its own colour — categorical, not a ramp, so four pieces are unmistakable
-and eight are still separable — and a dotted rule marks where the reset fell.
-The hue is free to carry the reset index because a per-group figure holds one
-group and the legend's title names it. A panel carries no legend at all when its
-curve is not split (the single entry would be the group label, which the
-filename already gives) or when a horizon switch marks it (the rule is what the
-figure is read by there).
+    forward         the scheduled task was completed
+    backward        the goal is "put X on table", but success is scored on the
+                    forward pair, so it is 0
+    backward_recep  the target receptacle was swapped: the object reached that
+                    receptacle
 
-The split stays out of the main figure on purpose: there the hue is what tells
-the conditions apart, and spending it on the reset index would leave nothing to
-identify a group by.
+Averaging them gives a ~50% drop that is only the alternation, so `forward` is
+the default; `all` plots each direction as its own series. Modes without LSR log
+every row as `forward`.
 
-Only for T1280 and longer (`--no-reset-split` / `--no-per-group` to opt out).
-At `segment_len = 80` an episode holds `episode_len / 80` segments, so T1280 is
-the first horizon whose 16 make a shape; T320's 4 and T80's 1 do not, and those
-runs are drawn whole with the reason on stderr. In a resume chain the decision
-is per leg: a T320 -> T2560 curriculum (CL) has every T2560 inter-reset piece in
-its own colour, and its T320 leg drawn whole in grey. The switch itself — where
-the horizon changes, split or not — is marked with a solid grey rule, heavier
-than the dotted reset rules, because the two sides of it were measured under
-different tasks rather than merely after a re-randomized batch. That panel is
-then drawn without a legend.
+`--config` mode
+---------------
+Each group's series (seeds) are aggregated into a mean ± std band; a series may
+be a resume chain (see `plot_common.py`). Two kinds of figure are written:
 
-A run whose resets fire faster than the horizon implies — HSR soft-resets at
-segment boundaries — is caught by a second guard on the measured piece length.
+    <name>_rollout_success.png            all groups, one colour each, drawn whole
+    <name>_rollout_success_<group>.png    one group, split at its own resets
 
-Missing data is skipped, not fatal
-----------------------------------
-An eval-only run has no `rollout_success.csv`, a run in its first episode has an
-empty one, and an older run may predate a column. In `--config` mode each of
-those is warned about by name and that run is skipped, so one such run does not
-cost every other group its figure; the tool fails only when NO group produced a
-curve. `--run-dir` / `--csv` still fail loudly — there you named one file, so
-"not found" is the answer to the question you asked.
+A per-group figure draws each inter-reset piece on its own and marks each reset
+with a dotted rule and a marker, because the rate reached within a stretch and
+the trend across stretches are different quantities. `--style` picks how a
+piece is drawn: `plain` (the group's colour), `fill` (plus a wash under it) or
+`gradient` (coloured by the steps since the last reset). The split is applied
+to runs with `episode_len >= 1280` (16+ segments per stretch); shorter runs are
+drawn whole, with the reason on stderr. In a resume chain the decision is per
+leg, and a change of horizon (a T320 -> T2560 curriculum) is marked with a
+solid grey rule. `--no-reset-split` / `--no-per-group` opt out.
 
-Companion to `tools/plot_run_trends.py`, which plots the *eval* points and the
-PPO health scalars. This one is the training-side view and needs no wandb access
-— it reads only the local CSV.
+Config keys of this tool: `rollout_style`, `rollout_figsize` ([w, h] inches;
+default the shared 8 x 6), `rollout_ylim` ({"lower", "upper"}), `rollout_axis`
+({"label_fontsize", "tick_fontsize"} in points; default the shared sizes).
+
+A run without a usable `rollout_success.csv` is warned about and skipped; the
+tool fails only when no group produced a curve. `--run-dir` / `--csv` fail
+directly.
 """
 
 from __future__ import annotations
@@ -101,22 +70,18 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from matplotlib.collections import LineCollection  # noqa: E402
 
-from plot_common import (FLAT_BOX_ASPECT, FLAT_FIGSIZE,  # noqa: E402
-                         RESET_SPLIT_MIN_EPISODE_LEN,
-                         RESET_SPLIT_MIN_PIECE, SHORT_HORIZON_COLOR, X_LABEL,
-                         NoData, axes_peak, concat_chain, curve_legend,
-                         curve_ylim, legend_pt, AXIS_LABEL_PT, TICK_LABEL_PT,
-                         steps_in_millions,
-                         metric_axis_label,
-                         piece_colors,
-                         default_colors, horizon_changes, load_plot_config,
-                         mark_horizon_changes, new_curve_figure,
-                         out_variant, piece_labels, plot_group_curve,
-                         plot_reset_segmented_curve, prepend_origin,
-                         break_gaps, sample_step,
+from plot_common import (add_output_args, apply_output_args,  # noqa: E402
+                         AXIS_LABEL_PT, break_gaps, concat_chain,
+                         CURVE_BAND_ALPHA, CURVE_FIGSIZE, CURVE_LINEWIDTH,
+                         FLAT_BOX_ASPECT, FLAT_FIGSIZE, group_colors,
+                         horizon_changes, HORIZON_RULE,
+                         load_plot_config, metric_axis_label,
+                         new_curve_figure, NoData, out_variant, piece_colors,
+                         piece_labels, plot_group_curve, prepend_origin,
                          read_run_config, read_table, reset_pieces,
-                         save_curve_figure, style_curve_axes, unique_slugs,
-                         warn)
+                         RESET_SPLIT_MIN_EPISODE_LEN, RESET_SPLIT_MIN_PIECE,
+                         sample_step, save_figure, SHORT_HORIZON_COLOR,
+                         style_curve_axes, TICK_LABEL_PT, unique_slugs, warn)
 
 # Columns whose empty-string cells mean "this env did not report at this
 # boundary" rather than zero. `training/metrics.py` writes "" for those.
@@ -124,16 +89,11 @@ _METRIC_COLS = ("success", "consecutive_grasp", "is_src_obj_grasped")
 
 
 def load_rollout(csv_path: Path, *, required: bool = True) -> pd.DataFrame:
-    """Read `rollout_success.csv` and coerce the metric columns to float.
+    """Read `rollout_success.csv` and coerce the metric columns to float. Empty
+    cells become NaN and are excluded from the means.
 
-    Empty cells become NaN and are excluded from the means (rather than being
-    read as 0, which would silently depress every curve).
-
-    `required=False` is the `--config` path: a missing, empty or too-old file
-    raises `NoData` for the caller to warn about and skip, so one eval-only run
-    in a config does not cost every other group its figure. The single-run path
-    keeps `required=True`, where "not found" is the answer to the question the
-    user asked.
+    `required=False` (the `--config` path): a missing, empty or incomplete file
+    raises `NoData` for the caller to warn about and skip.
     """
     if not required:
         # `episode`/`segment`/`total_steps` are the plot's x axis and the
@@ -218,7 +178,7 @@ def _plot_series(ax, frame, x_key, col, label, color, smooth, raw_alpha=0.25):
 
 
 def render(df: pd.DataFrame, out_path: Path, *, direction: str, by: str,
-           x_key: str, smooth: int, title: str) -> Path:
+           x_key: str, smooth: int) -> Path:
     if direction != "all":
         sel = df[df["direction"] == direction]
         if sel.empty:
@@ -229,9 +189,11 @@ def render(df: pd.DataFrame, out_path: Path, *, direction: str, by: str,
             )
         df = sel
 
+    # The wide box of the shared style: several noisy series read along x,
+    # with the legend beside the box.
     n_panels = 1 if by == "none" else 2
     fig, axes = plt.subplots(n_panels, 1,
-                             figsize=(FLAT_FIGSIZE[0], FLAT_FIGSIZE[1] * n_panels),
+                             figsize=(FLAT_FIGSIZE[0], 4.8 * n_panels),
                              squeeze=False)
     ax0 = axes[0][0]
 
@@ -241,7 +203,7 @@ def render(df: pd.DataFrame, out_path: Path, *, direction: str, by: str,
         for i, d in enumerate(sorted(df["direction"].unique())):
             frame = segment_means(df[df["direction"] == d], x_key)
             _plot_series(ax0, frame, x_key, "success", f"success [{d}]", cmap(i), smooth)
-        ax0.set_title("per-segment success by direction")
+        ax0.set_title("Per-segment success by direction", fontsize=AXIS_LABEL_PT)
     else:
         frame = segment_means(df, x_key)
         _plot_series(ax0, frame, x_key, "success", "success", "tab:blue", smooth)
@@ -250,16 +212,11 @@ def render(df: pd.DataFrame, out_path: Path, *, direction: str, by: str,
                      "tab:green", smooth, raw_alpha=0.12)
         # The success-vs-grasp gap is the placement-collapse diagnostic: a
         # policy that grasps reliably but never places shows a wide gap.
-        ax0.set_title(f"per-segment success / grasp  (direction={direction})")
+        ax0.set_title(f"Per-segment success / grasp (direction={direction})",
+                      fontsize=AXIS_LABEL_PT)
 
-    ax0.set_ylabel("rate")
-    ax0.set_ylim(-0.02, 1.02)
-    ax0.grid(alpha=0.3)
-    ax0.set_box_aspect(FLAT_BOX_ASPECT)
-    # Outside the box: these curves climb into the upper-left corner, which is
-    # where an inside legend would sit.
-    ax0.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0,
-               fontsize=legend_pt(-1))
+    style_curve_axes(ax0, x_axis=x_key, y_label="Rate",
+                     box_aspect=FLAT_BOX_ASPECT, legend_outside=True)
 
     if by != "none":
         ax1 = axes[1][0]
@@ -272,40 +229,18 @@ def render(df: pd.DataFrame, out_path: Path, *, direction: str, by: str,
             frame = segment_means(df[df[by] == cat], x_key)
             _plot_series(ax1, frame, x_key, "success", str(cat), cmap(i % cmap.N),
                          smooth, raw_alpha=0.15)
-        ax1.set_ylabel("success rate")
-        ax1.set_ylim(-0.02, 1.02)
-        ax1.grid(alpha=0.3)
-        ax1.set_box_aspect(FLAT_BOX_ASPECT)
-        ax1.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0),
-                   borderaxespad=0.0, fontsize=legend_pt(-2))
-        ax1.set_title(f"per-segment success by {by}")
-
-    axes[-1][0].set_xlabel(X_LABEL[x_key])
-    if x_key == "total_steps":
-        steps_in_millions(axes[-1][0])
-    fig.suptitle(title, fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=120, bbox_inches="tight")
-    plt.close(fig)
-    return out_path
+        ax1.set_title(f"Per-segment success by {by}", fontsize=AXIS_LABEL_PT)
+        style_curve_axes(ax1, x_axis=x_key, y_label=metric_axis_label("success"),
+                         box_aspect=FLAT_BOX_ASPECT, legend_outside=True)
+    return save_figure(fig, out_path)
 
 
 # ---------------------------------------------------------------------------
 # --config mode: one main figure over all groups + one figure per group
 # ---------------------------------------------------------------------------
 #
-# Two different questions, so two different figures rather than one compromise:
-#
-#   <name>_rollout_success.png            every group, one hue each, drawn whole.
-#                                         "Which condition ends up higher?"
-#   <name>_rollout_success_<group>.png    one group, split at its own resets and
-#                                         shaded light -> dark.
-#                                         "What happens between resets?"
-#
-# The reset split lives only in the per-group figures. In the main figure the
-# hue already carries group identity, and re-using it for the reset index would
-# leave nothing to tell the conditions apart.
+#   <name>_rollout_success.png            every group, one hue each, drawn whole
+#   <name>_rollout_success_<group>.png    one group, split at its own resets
 
 
 @dataclass
@@ -512,109 +447,59 @@ def reset_split_plan(curve: GroupCurve):
 
 
 # ---------------------------------------------------------------------------
-# Paper look (`--style`): serif type, steps in millions, no
-# top spine, a short wide panel. Before a horizon switch the curve is
-# grey; after it every inter-reset piece is drawn on its own, with a dotted
-# rule and a marker at each reset, a solid rule at the switch, and each
-# regime's T written above it. `style` picks how the pieces are drawn:
-#   plain     one blue line per piece
-#   fill      plus a red wash under each piece, down to the piece's minimum
+# --config figures. Axes, type, grid, line width and band are the shared curve
+# style (`plot_common.style_curve_axes`), as in the eval figures. In a
+# per-group figure the stretch before a horizon switch is grey; after it every
+# inter-reset piece is drawn on its own, with a dotted rule and a marker at
+# each reset, the shared rule at the switch, and each regime's T written above
+# the box. `style` picks how the pieces are drawn:
+#   plain     one line per piece, in the group's colour
+#   fill      plus a wash under each piece, down to the piece's minimum
 #   gradient  each piece coloured coolwarm by its position between resets
 #             (blue right after a reset, red just before the next)
 # ---------------------------------------------------------------------------
 
 ROLLOUT_STYLES = ("plain", "fill", "gradient")
-ROLLOUT_FIGSIZE = (8.0, 2.8)       # (4.5, 2.8) for a half-width wrapfigure
-# fig/targe.png: DejaVu Serif (matplotlib's bundled serif). Set only inside
-# this tool's figures (rc_context), never globally — the other plot tools keep
-# their own face. Math text ($T=2560$) stays matplotlib's DejaVu Sans.
-ROLLOUT_RC = {"font.size": 10, "font.family": "serif"}
-# This tool's own capitalised axis titles (fig/targe.png); plot_common's
-# X_LABEL / METRIC_AXIS_LABEL stay as the other tools use them.
-ROLLOUT_X_LABEL = "Environment steps (M)"
+ROLLOUT_FIGSIZE = CURVE_FIGSIZE
 GRADIENT_CMAP = "coolwarm"          # blue right after a reset -> red before the next
-# Every size below (type, line widths, rules, markers) is stated for a figure
-# ROLLOUT_REF_WIDTH inches wide and scaled with the actual width, so the runs'
-# figures read alike whatever `rollout_figsize` each config picked — and the
-# config's `axis` / `rollout_axis` sizes mean "at the reference width".
-ROLLOUT_REF_WIDTH = 16.0
-LW_CURVE = 3.2        # the rollout curve (plain / gradient pieces, main figure)
-LW_SHORT = 2.6        # the grey pre-switch stretch
-LW_RESET = 1.0        # dotted reset rule
-LW_SWITCH = 2.0       # solid horizon-switch rule
-MS_RESET = 7          # reset marker
-# Type sizes at the reference width. One set for every run's figure, so the
-# runs match; a config's `rollout_axis` overrides it. (Not the config's
-# `axis`: that sizes its eval figures, and configs differ there.)
-ROLLOUT_LABEL_PT = 24
-ROLLOUT_TICK_PT = 18
+RESET_RULE = {"color": "0.45", "linewidth": 0.9, "linestyle": ":"}
+RESET_MARKER = {"marker": "v", "color": "0.25", "markersize": 7}
+FILL_ALPHA = 0.15
 
 
-def _scale(fig) -> float:
-    return fig.get_figwidth() / ROLLOUT_REF_WIDTH
-BLUE, GRAY, RED = "#2b6cb0", "gray", "#e53e3e"
-X_SCALE = 1e6                      # plot in millions of steps
+def _dress(ax, x_max: float, y_range, metric: str, axis_style=None, *,
+           legend: bool = False) -> float:
+    """The shared curve dressing under this tool's y title. Call it after the
+    curves are drawn. Returns the top of the y axis, which the reset markers
+    and the T labels hang from.
 
-
-def _finish_rollout_axes(ax, x_max: float, y_range, metric: str,
-                         axis_style=None):
-    """Axes limits / labels / spines, and the y top the markers hang from.
-
-    Labels are this tool's own (ROLLOUT_X_LABEL, "Rollout <metric label>"). Sizes: `axis_style` =
-    {"label_fontsize", "tick_fontsize"} from `rollout_axis`, else
-    ROLLOUT_LABEL_PT / ROLLOUT_TICK_PT; both at ROLLOUT_REF_WIDTH.
-
-    `y_range` = (lower, upper), either end None for fitted: the upper bound
-    is the highest drawn value plus 30% headroom, rounded up to 0.05.
+    `axis_style` = {"label_fontsize", "tick_fontsize"} (config `rollout_axis`)
+    overrides the shared type sizes. `y_range` = (lower, upper), either end
+    None for fitted. The plot box takes the figure's own proportions, which is
+    the shared 4:3 at the default size.
     """
-    lower, upper = y_range or (None, None)
-    if upper is None:
-        top = curve_ylim(axes_peak(ax))[1] / 1.02
-    else:
-        top = float(upper)
-    lower = 0.0 if lower is None else float(lower)
-    ax.set_xlim(0, x_max)
-    ax.set_ylim(lower, top)
     a = axis_style or {}
-    k = _scale(ax.figure)
-    label_pt = (a.get("label_fontsize") or ROLLOUT_LABEL_PT) * k
-    tick_pt = (a.get("tick_fontsize") or ROLLOUT_TICK_PT) * k
-    ax.set_xlabel(ROLLOUT_X_LABEL, fontsize=label_pt)
-    ax.set_ylabel(f"Rollout {metric_axis_label(metric)}", fontsize=label_pt)
-    ax.tick_params(labelsize=tick_pt)
-    ax._rollout_tick_pt = tick_pt          # for the T / Reset labels
-    ax._rollout_label_pt = label_pt        # for the colorbar title
-    ax.spines["top"].set_visible(False)
-    return lower, top
-
-
-def _save_rollout(fig, out_path: Path) -> Path:
-    """PNG at `out_path`."""
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=200, bbox_inches="tight")
-    plt.close(fig)
-    return out_path
+    width, height = ax.figure.get_size_inches()
+    style_curve_axes(ax, x_axis="total_steps",
+                     y_label=f"Rollout {metric_axis_label(metric).lower()}",
+                     x_max=x_max, y_range=y_range, legend=legend,
+                     box_aspect=height / width,
+                     label_pt=a.get("label_fontsize"),
+                     tick_pt=a.get("tick_fontsize"))
+    return ax.get_ylim()[1]
 
 
 def render_main(curves, colors, out_path: Path, *, metric: str,
                 figsize=ROLLOUT_FIGSIZE, y_range=None, axis_style=None) -> Path:
-    """Every group on one axes, one hue each, each curve drawn whole."""
-    with plt.rc_context(ROLLOUT_RC):
-        fig, ax = plt.subplots(figsize=tuple(figsize))
-        x_max = 0.0
-        for curve, color in zip(curves, colors):
-            x = curve.x / X_SCALE
-            ax.plot(x, curve.mean, color=color, lw=LW_CURVE * _scale(fig),
-                    label=curve.label)
-            if curve.n_series > 1:
-                ax.fill_between(x, curve.mean - curve.std, curve.mean + curve.std,
-                                color=color, alpha=0.12, lw=0)
-            x_max = max(x_max, float(np.nanmax(x)) if x.size else 0.0)
-        # No legend: the groups are the config's own, named in whatever
-        # caption uses the figure, and the key covered the curves it labelled.
-        _finish_rollout_axes(ax, x_max, y_range, metric, axis_style)
-        return _save_rollout(fig, out_path)
+    """Every group on one axes, one colour each, each curve drawn whole."""
+    fig, ax = new_curve_figure(figsize)
+    x_max = 0.0
+    for curve, color in zip(curves, colors):
+        plot_group_curve(ax, curve.x, curve.mean, curve.std, color=color,
+                         label=curve.label, n_series=curve.n_series)
+        x_max = max(x_max, float(np.nanmax(curve.x)) if curve.x.size else 0.0)
+    _dress(ax, x_max, y_range, metric, axis_style, legend=len(curves) > 1)
+    return save_figure(fig, out_path)
 
 
 def _stretches(curve: GroupCurve, plan):
@@ -648,7 +533,7 @@ def render_group_panel(curve: GroupCurve, color, out_path: Path, *,
                        metric: str, split: bool, style: str = "plain",
                        figsize=ROLLOUT_FIGSIZE, y_range=None,
                        axis_style=None) -> Path:
-    """One group on its own axes in the `rollout_success.txt` look.
+    """One group on its own axes.
 
     Split at its resets when that is meaningful (`reset_split_plan`); a
     declined split is drawn whole and says why on stderr. No legend: the
@@ -656,128 +541,125 @@ def render_group_panel(curve: GroupCurve, color, out_path: Path, *,
     named by the filename.
     """
     plan, declined = reset_split_plan(curve) if split else (None, "--no-reset-split")
-    x = curve.x / X_SCALE
-    y, sd = curve.mean, curve.std
-    # fig/targe.png: the gradient panel carries no ±std band — the colour is
-    # already the second channel and a band under it muddies both.
+    x, y, sd = curve.x, curve.mean, curve.std
+    # A gradient panel carries no ±std band: the colour is already the second
+    # channel and a band under it muddies both.
     band = curve.n_series > 1 and style != "gradient"
     stretches = _stretches(curve, plan)
     hor_f = (pd.Series(curve.horizons).ffill().bfill().to_numpy(dtype=float)
              if curve.horizons is not None else np.full(x.size, np.nan))
     c_max = None                      # colour range = the longest horizon drawn
-    with plt.rc_context(ROLLOUT_RC):
-        fig, ax = plt.subplots(figsize=tuple(figsize))
-        sc = _scale(fig)
-        resets = []
-        for k, (lo, hi, is_long) in enumerate(stretches):
-            if not is_long and k + 1 < len(stretches) and stretches[k + 1][2] \
-                    and not plan_resets_at(stretches, k + 1, plan):
-                # Pre-switch stretch: run it on to the first post-switch point,
-                # so the line does not break at the switch (no reset there).
-                hi = min(hi + 1, x.size)
-            xi, yi, si = x[lo:hi], y[lo:hi], sd[lo:hi]
-            if is_long:
-                # Run the piece out to the reset rules on either side (half a
-                # segment each way), holding its end values, so the curve
-                # meets the rule instead of stopping short of it. A piece that
-                # starts at a reset also starts from where the previous piece
-                # ended, so the drop at the reset is a vertical stroke on the
-                # rule and the curve stays one unbroken line.
-                if plan_resets_at(stretches, k, plan) and lo > 0:
-                    r0 = 0.5 * (x[lo - 1] + x[lo])
-                    xi = np.r_[r0, r0, xi]
-                    yi = np.r_[y[lo - 1], yi[0], yi]
-                    si = np.r_[sd[lo - 1], si[0], si]
-                if plan_resets_at(stretches, k + 1, plan) and hi < x.size:
-                    r1 = 0.5 * (x[hi - 1] + x[hi])
-                    xi, yi, si = np.r_[xi, r1], np.r_[yi, yi[-1]], np.r_[si, si[-1]]
-            if xi.size < 2:
-                continue
-            if not is_long:
-                ax.plot(xi, yi, color=GRAY, lw=LW_SHORT * sc)
-                if band:
-                    ax.fill_between(xi, yi - si, yi + si, color=GRAY,
-                                    alpha=0.15, lw=0)
-                continue
-            if plan and k > 0 and stretches[k - 1][2]:
-                # A reset between two pieces of the same regime.
-                resets.append(0.5 * (x[lo - 1] + x[lo]))
-            if style == "gradient" and plan:
-                # Colour = env steps since the reset: a piece spans one
-                # episode, so its fraction times the horizon.
-                h = hor_f[lo] if np.isfinite(hor_f[lo]) else 1.0
-                t = (xi - xi[0]) / max(xi[-1] - xi[0], 1e-12) * h
-                c_max = h if c_max is None else max(c_max, h)
-                pts = np.array([xi, yi]).T.reshape(-1, 1, 2)
-                lc = LineCollection(np.concatenate([pts[:-1], pts[1:]], 1),
-                                    cmap=GRADIENT_CMAP, lw=LW_CURVE * sc,
-                                    capstyle="round")
-                lc.set_array(t[:-1])
-                lc.set_clim(0, h)
-                ax.add_collection(lc)
-            else:
-                # Also a gradient-style run with no reset split (T80, T320):
-                # there is no "steps since reset" to colour, so one plain line.
-                ax.plot(xi, yi, color=BLUE, lw=LW_CURVE * sc)
-                if style == "fill" and np.isfinite(yi).any():
-                    ax.fill_between(xi, np.nanmin(yi), yi, color=RED,
-                                    alpha=0.15, lw=0)
-            if curve.n_series > 1 and (style != "gradient" or not plan):
-                ax.fill_between(xi, yi - si, yi + si, color=BLUE, alpha=0.12, lw=0)
-
-        x_max = float(np.nanmax(x)) if x.size else 0.0
-        _, top = _finish_rollout_axes(ax, x_max, y_range, metric, axis_style)
-
-        # Scene resets, then the curriculum switch and each regime's T.
-        tick_pt = getattr(ax, "_rollout_tick_pt", None)
-        for r in resets:
-            ax.axvline(r, color="k", ls=":", lw=LW_RESET * sc)
-            ax.plot(r, top, marker="v", color="k", ms=MS_RESET * sc, clip_on=False)
-        if resets:
-            # Named once, over the first marker.
-            ax.annotate("Reset", xy=(resets[0], top), xytext=(0, 5),
-                        textcoords="offset points", ha="center", va="bottom",
-                        fontsize=tick_pt, annotation_clip=False)
-        changes = horizon_changes(curve.x, curve.horizons)
-        for xc, _, _ in changes:
-            ax.axvline(xc / X_SCALE, color="k", lw=LW_SWITCH * sc)
-        bounds = [0.0] + [xc / X_SCALE for xc, _, _ in changes] + [x_max]
-        if curve.horizons is not None:
-            for a, b in zip(bounds[:-1], bounds[1:]):
-                h = hor_f[np.searchsorted(x, 0.5 * (a + b)).clip(0, x.size - 1)]
-                if np.isfinite(h):
-                    # Same row as the "Reset" label, just above the top edge:
-                    # clear of the curve and of the rules.
-                    ax.annotate(f"$T={h:g}$", xy=(0.5 * (a + b), top),
-                                xytext=(0, 5), textcoords="offset points",
-                                ha="center", va="bottom", fontsize=tick_pt,
-                                annotation_clip=False)
-        if style == "gradient" and c_max:
-            sm = plt.cm.ScalarMappable(cmap=GRADIENT_CMAP,
-                                       norm=plt.Normalize(0, c_max))
-            # A narrow strip pinned beside the box, full height at any
-            # figsize, so the key takes little of the width.
-            cax = ax.inset_axes([1.012, 0.0, 0.012, 1.0])
-            cb = fig.colorbar(sm, cax=cax)
-            cb.locator = matplotlib.ticker.MaxNLocator(3)
-            cb.update_ticks()
-            # Same size as the axis titles it sits beside.
-            cb.set_label("Steps since reset",
-                         fontsize=getattr(ax, "_rollout_label_pt", None))
-            cb.ax.tick_params(labelsize=tick_pt)
-
-        if plan:
-            n_short = sum(not lg for _, _, lg in stretches)
-            print(f"[rollout] {curve.label}: split into {len(stretches) - n_short} "
-                  f"inter-reset pieces"
-                  + (f" + {n_short} short-horizon stretch drawn grey" if n_short else ""),
-                  file=sys.stderr)
+    fig, ax = new_curve_figure(figsize)
+    resets = []
+    for k, (lo, hi, is_long) in enumerate(stretches):
+        if not is_long and k + 1 < len(stretches) and stretches[k + 1][2] \
+                and not plan_resets_at(stretches, k + 1, plan):
+            # Pre-switch stretch: run it on to the first post-switch point,
+            # so the line does not break at the switch (no reset there).
+            hi = min(hi + 1, x.size)
+        xi, yi, si = x[lo:hi], y[lo:hi], sd[lo:hi]
+        if is_long:
+            # Run the piece out to the reset rules on either side (half a
+            # segment each way), holding its end values, so the curve
+            # meets the rule instead of stopping short of it. A piece that
+            # starts at a reset also starts from where the previous piece
+            # ended, so the drop at the reset is a vertical stroke on the
+            # rule and the curve stays one unbroken line.
+            if plan_resets_at(stretches, k, plan) and lo > 0:
+                r0 = 0.5 * (x[lo - 1] + x[lo])
+                xi = np.r_[r0, r0, xi]
+                yi = np.r_[y[lo - 1], yi[0], yi]
+                si = np.r_[sd[lo - 1], si[0], si]
+            if plan_resets_at(stretches, k + 1, plan) and hi < x.size:
+                r1 = 0.5 * (x[hi - 1] + x[hi])
+                xi, yi, si = np.r_[xi, r1], np.r_[yi, yi[-1]], np.r_[si, si[-1]]
+        if xi.size < 2:
+            continue
+        if not is_long:
+            ax.plot(xi, yi, color=SHORT_HORIZON_COLOR, linewidth=CURVE_LINEWIDTH)
+            if band:
+                ax.fill_between(xi, yi - si, yi + si, color=SHORT_HORIZON_COLOR,
+                                alpha=CURVE_BAND_ALPHA, linewidth=0)
+            continue
+        if plan and k > 0 and stretches[k - 1][2]:
+            # A reset between two pieces of the same regime.
+            resets.append(0.5 * (x[lo - 1] + x[lo]))
+        if style == "gradient" and plan:
+            # Colour = env steps since the reset: a piece spans one
+            # episode, so its fraction times the horizon.
+            h = hor_f[lo] if np.isfinite(hor_f[lo]) else 1.0
+            t = (xi - xi[0]) / max(xi[-1] - xi[0], 1e-12) * h
+            c_max = h if c_max is None else max(c_max, h)
+            pts = np.array([xi, yi]).T.reshape(-1, 1, 2)
+            lc = LineCollection(np.concatenate([pts[:-1], pts[1:]], 1),
+                                cmap=GRADIENT_CMAP, linewidth=CURVE_LINEWIDTH,
+                                capstyle="round")
+            lc.set_array(t[:-1])
+            lc.set_clim(0, h)
+            ax.add_collection(lc)
         else:
-            print(f"[rollout] {curve.label}: drawn whole — {declined}", file=sys.stderr)
-        if changes:
-            print(f"[rollout] {curve.label}: horizon switch at "
-                  + ", ".join(f"{xc:.4g}" for xc, _, _ in changes), file=sys.stderr)
-        return _save_rollout(fig, out_path)
+            # Also a gradient-style run with no reset split (T80, T320):
+            # there is no "steps since reset" to colour, so one plain line.
+            ax.plot(xi, yi, color=color, linewidth=CURVE_LINEWIDTH)
+            if style == "fill" and np.isfinite(yi).any():
+                ax.fill_between(xi, np.nanmin(yi), yi, color=color,
+                                alpha=FILL_ALPHA, linewidth=0)
+        if curve.n_series > 1 and (style != "gradient" or not plan):
+            ax.fill_between(xi, yi - si, yi + si, color=color,
+                            alpha=CURVE_BAND_ALPHA, linewidth=0)
+
+    x_max = float(np.nanmax(x)) if x.size else 0.0
+    top = _dress(ax, x_max, y_range, metric, axis_style)
+    a = axis_style or {}
+    label_pt = a.get("label_fontsize") or AXIS_LABEL_PT
+    tick_pt = a.get("tick_fontsize") or TICK_LABEL_PT
+
+    # Scene resets, then the curriculum switch and each regime's T.
+    for r in resets:
+        ax.axvline(r, **RESET_RULE)
+        ax.plot(r, top, clip_on=False, zorder=5, **RESET_MARKER)
+    if resets:
+        # Named once, over the first marker.
+        ax.annotate("Reset", xy=(resets[0], top), xytext=(0, 6),
+                    textcoords="offset points", ha="center", va="bottom",
+                    fontsize=tick_pt, annotation_clip=False)
+    changes = horizon_changes(curve.x, curve.horizons)
+    for xc, _, _ in changes:
+        ax.axvline(xc, **HORIZON_RULE)
+    bounds = [0.0] + [xc for xc, _, _ in changes] + [x_max]
+    if curve.horizons is not None:
+        for lo_x, hi_x in zip(bounds[:-1], bounds[1:]):
+            mid = 0.5 * (lo_x + hi_x)
+            h = hor_f[np.searchsorted(x, mid).clip(0, x.size - 1)]
+            if np.isfinite(h):
+                # Same row as the "Reset" label, just above the top edge:
+                # clear of the curve and of the rules.
+                ax.annotate(f"$T={h:g}$", xy=(mid, top), xytext=(0, 6),
+                            textcoords="offset points", ha="center",
+                            va="bottom", fontsize=tick_pt, annotation_clip=False)
+    if style == "gradient" and c_max:
+        sm = plt.cm.ScalarMappable(cmap=GRADIENT_CMAP,
+                                   norm=plt.Normalize(0, c_max))
+        # A narrow strip pinned beside the box, full height at any figsize.
+        cax = ax.inset_axes([1.03, 0.0, 0.03, 1.0])
+        cb = fig.colorbar(sm, cax=cax)
+        cb.locator = matplotlib.ticker.MaxNLocator(3)
+        cb.update_ticks()
+        cb.set_label("Steps since reset", fontsize=label_pt)
+        cb.ax.tick_params(labelsize=tick_pt)
+
+    if plan:
+        n_short = sum(not lg for _, _, lg in stretches)
+        print(f"[rollout] {curve.label}: split into {len(stretches) - n_short} "
+              f"inter-reset pieces"
+              + (f" + {n_short} short-horizon stretch drawn grey" if n_short else ""),
+              file=sys.stderr)
+    else:
+        print(f"[rollout] {curve.label}: drawn whole — {declined}", file=sys.stderr)
+    if changes:
+        print(f"[rollout] {curve.label}: horizon switch at "
+              + ", ".join(f"{xc:.4g}" for xc, _, _ in changes), file=sys.stderr)
+    return save_figure(fig, out_path)
 
 
 def render_groups(cfg, out_path: Path, *, direction: str, x_key: str,
@@ -814,7 +696,9 @@ def render_groups(cfg, out_path: Path, *, direction: str, x_key: str,
     # Colours are assigned over the groups that SURVIVED, so a skipped group
     # does not leave a hole in the palette — but the same hue is then used for a
     # group in both figures, which is the property that makes them comparable.
-    colors = default_colors(len(curves))
+    labels = {c.label for c in curves}
+    color_of = group_colors(g for g in cfg.groups if g.label in labels)
+    colors = [color_of[c.label] for c in curves]
     # No title on the main figure: direction / smoothing / band meaning are
     # settings, not findings, and they are already on stderr above.
     written = [render_main(curves, colors, out_path, metric=metric,
@@ -847,7 +731,7 @@ def summarize(df: pd.DataFrame, direction: str) -> None:
             print(f"[rollout] mean {col:<20s} = {sel[col].mean():.4f}", file=sys.stderr)
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(
         "plot_rollout_success",
         description="Per-segment (per-80-step) rollout success rate from rollout_success.csv",
@@ -857,9 +741,10 @@ def main():
     src.add_argument("--csv", help="path to rollout_success.csv directly")
     src.add_argument("--config", help="JSON describing several groups of runs "
                                       "(see plotting/plot_common.py); one curve per group")
+    add_output_args(p)
     p.add_argument("--out", default=None,
-                   help="output PNG (default: <run-dir>/rollout_success.png, or "
-                        "<out_dir>/<name>_rollout_success.png in --config mode)")
+                   help="exact path of the main PNG, instead of "
+                        "<out_dir>/<name>_rollout_success.png")
     p.add_argument("--metric", default=None, choices=list(_METRIC_COLS),
                    help="--config mode: which column to curve")
     p.add_argument("--direction", default=None,
@@ -893,10 +778,10 @@ def main():
     p.add_argument("--style", default=None, choices=["plain", "fill", "gradient"],
                    help="--config mode: how the inter-reset pieces are drawn "
                         "(paper look, see the comment above the style helpers). Default plain.")
-    args = p.parse_args()
+    args = p.parse_args(argv)
 
     if args.config:
-        cfg = load_plot_config(args.config)
+        cfg = apply_output_args(load_plot_config(args.config), args)
         args.direction = cfg.option("direction", args.direction, "forward")
         args.by = cfg.option("by", args.by, "none")
         args.metric = cfg.option("metric", args.metric, "success")
@@ -910,8 +795,7 @@ def main():
         yl = cfg.option("rollout_ylim", None, None) or {}
         if set(yl) - {"lower", "upper"}:
             raise SystemExit("rollout_ylim: expected only lower / upper")
-        # `rollout_axis` sizes this tool's labels; without it every run uses
-        # the tool's own ROLLOUT_*_PT, so all rollout figures match.
+        # `rollout_axis` overrides the shared type sizes for this tool only.
         import json
         raw_cfg = json.loads(Path(args.config).read_text())
         axis_style = raw_cfg.get("rollout_axis") or {}
@@ -934,9 +818,12 @@ def main():
     df = load_rollout(csv_path)
     summarize(df, args.direction)
 
-    out = Path(args.out) if args.out else csv_path.with_name("rollout_success.png")
+    out_dir = (Path(args.out_dir).expanduser().resolve() if args.out_dir
+               else csv_path.parent)
+    out = (Path(args.out) if args.out
+           else out_dir / f"{args.name + '_' if args.name else ''}rollout_success.png")
     render(df, out, direction=args.direction, by=args.by, x_key=args.x_axis,
-           smooth=args.smooth, title=f"rollout success — {csv_path.parent}")
+           smooth=args.smooth)
     print(f"[ok] wrote {out}", file=sys.stderr)
 
 

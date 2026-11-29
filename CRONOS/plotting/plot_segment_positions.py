@@ -1,90 +1,57 @@
-"""Per-segment (per-80-step) object position distribution, from `segment_pose.csv`.
+"""Object position distribution per segment, from `segment_pose.csv`.
 
 `segment_pose.csv` has one row per (episode, segment, phase, env, actor), written
-at every `task_len` boundary — 80 steps by default — so "per-80" is the file's
-native granularity.
+at every `task_len` boundary (80 steps by default). `phase` is the side of the
+boundary:
 
-A boundary is not one instant, which is what the `phase` column records:
+    start   the state the segment begins from: after that boundary's HSR respawn
+            and EER, and after `env.reset()` at an episode boundary
+    end     the state the policy produced, before those resets
 
-    start   the state the segment BEGINS from — after that boundary's HSR
-            respawn and EER `reset_robot()`, and after the full `env.reset()`
-            at an episode boundary.
-            This is the initial-state distribution the forward policy faces,
-            and what `--backward-goal` (perturbation) is meant to widen.
-    end     the steady state the policy produced, before any of those resets.
-            Anchor `workspace_aabb` bounds from this one.
-
-`--phase` defaults to `start`. They are not interchangeable: `--reset-robot` is
-on by default in every reset mode, so the gripper always differs between them,
-and HSR respawns move the objects. `reset_robot()` itself leaves the objects
-where they are.
-
-A run recorded before the `phase` split holds only `end` rows, and `--phase
-start` then rebuilds them: the start of segment s is the recorded end of s-1
-wherever the boundary provably did not move anything, and only the boundaries
-that really are an `env.reset()` draw are synthesized. See `rebuild_start_rows`
-— it also explains when the rebuild is not available and the tool falls back to
-synthesizing every start.
+`--phase` defaults to `start`. A run that recorded only `end` rows gets its
+start rows rebuilt (see `rebuild_start_rows`).
 
     python plotting/plot_segment_positions.py --run-dir <RUN_OUT_DIR>/wandb/run-*/glob
+    python plotting/plot_segment_positions.py --config plotting/configs/plot_runs_example.json
 
-Layout: **one PNG per figure, never a grid.** Each figure is a single xy scatter
-of one `actor_kind` (`obj` or `recep`) for one experiment, so a run of the tool
-writes `<...>_obj.png` and `<...>_recep.png`, and in `--config` mode one such
-pair per group. Overlaying kinds or groups in one image made every panel small
-and forced a shared colour scale onto distributions that are read one at a time;
-the xy view range is still shared across every figure a single invocation
-writes, which is what actually makes them comparable.
+One PNG per figure: a top-down xy scatter of one `actor_kind` for one group,
 
-    obj     the objects the task asks to move
-    recep   the receptacles they are moved onto
+    obj     the objects the task asks to move      <...>_obj.png
+    recep   the receptacles they are moved onto    <...>_recep.png
 
-Points that land close together are merged (`--density`, `--bin-size`): the
-spawn lattice stacks thousands of poses on one xy, and a plain scatter draws
-that stack as one dot the size of a lone escaped object. `emphasis` (default)
-keeps the old scatter and adds a larger, darker marker on every cell holding at
-least `--dense-min` points, so the figure reads as before and only the stacks
-(spawn / reset sites) stand out; `size` draws one marker per cell with its area
-proportional to the count; `shade` fills the cell from light to dark on a log
-scale; `scatter` is the old unmerged look, coloured by episode for a single run.
+and every figure one invocation writes shares one view range and one count
+scale, which is what makes them comparable.
 
-`--color-by item` (objects only, one colour per object x step range) and
-`--color-by scene` (per scene: one figure per object and receptacle plus the
+`--density` merges points that land close together (`--bin-size` cells), since
+the spawn lattice stacks thousands of poses on one xy:
+
+    emphasis  (default) every point, plus a larger, darker marker on each cell
+              holding at least `--dense-min` points
+    size      one marker per cell, area proportional to the count
+    shade     one filled cell per cell, light to dark on a log scale
+    scatter   every point, unmerged; coloured by episode for a single run
+
+`--step-range LO:HI` selects the part of the run to draw. Its default
+(`DEFAULT_STEP_RANGE`) is not the whole run: pass `--step-range all` for
+everything. In `--config` mode several comma-separated ranges give one figure
+per range (`_steps<LO>-<HI>` in the filename). What was kept is reported on
+stderr.
+
+`--per-task` writes one figure per (task, kind), showing only the task's own
+object and receptacle. `--color-by item` (one colour per object and step range)
+and `--color-by scene` (per scene: one figure per object and receptacle plus the
 whole scene, one colour per step range) take the actor order from the scene
-config's `obj:` / `recep:` lists — see `scene_actor_table`.
-
-`--step-range` takes several comma-separated ranges in `--config` mode
-(`0:163840,163841:327680`): one figure per range, all on one view and one
-count scale, with `_steps<LO>-<HI>` in the filename. One count scale is shared by every figure
-an invocation writes, like the view range. There are no px / py axis labels.
-
-`--per-task` writes one figure per (task, kind) instead — only the task's own
-object and receptacle, matched by model name — so with `--step-range` each
-task's distribution over one stretch of training can be read on its own.
-
-`--step-range` selects which part of the run to draw, and its default
-(`DEFAULT_STEP_RANGE`) is **not the whole run** — a longer run is cropped unless
-the range is widened, so pass `--step-range all` for everything. What it kept is
-always reported on stderr. Recorded and rebuilt rows are treated the same by it.
+config's `obj:` / `recep:` lists (see `scene_actor_table`).
 
 Notes on the data
 -----------------
-- Hidden slots (a YAML group declaring fewer objects than the batch-wide N)
-  write NaN, deliberately, so the row count per segment stays fixed. They are
-  dropped here.
-- The gripper is recorded in `segment_pose.csv` but is not plotted: with EER on
-  every `phase=start` gripper row is the identical homed pose, so its panel was
-  a single dot. `summarize()` still reports its extent on stderr.
-- `actor_kind` covers **every** object and receptacle slot, not just the pair
-  the current task selected — so distractor objects the policy was supposed to
-  leave alone are included. Use `--slot` / `--model` to narrow.
-- There is no `group` column. Filter by `--model` (the per-env model name) or
-  `--task` instead; under fan-out, slot 0 is a different model in different envs.
-- `--forward-only` joins against `rollout_success.csv` on (episode, segment,
-  env) and keeps only forward segments. Worth using under a reset mode that
-  includes LSR (`LSR`, `HSR+LSR`, `noep+LSR`), where half the segment ends are
-  reset-goal states and would otherwise be mixed in. Without LSR — bare `noep`
-  included — every row is already `forward`, so it is a no-op.
+- Hidden slots (a YAML group declaring fewer objects than the batch-wide N) are
+  written as NaN and dropped here.
+- The gripper is recorded but not plotted; `summarize()` reports its extent.
+- `actor_kind` covers every object and receptacle slot, not only the pair the
+  current task selected. Use `--slot` / `--model` / `--task` to narrow.
+- `--forward-only` joins `rollout_success.csv` on (episode, segment, env) and
+  keeps the forward segments; useful under a reset mode with LSR.
 """
 
 from __future__ import annotations
@@ -103,8 +70,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plot_common import (AXIS_LABEL_PT, CURVE_BOX_ASPECT, NoData,  # noqa: E402
-                         TICK_LABEL_PT, default_colors, legend_pt,
+from plot_common import (AXIS_LABEL_PT, NoData,  # noqa: E402
+                         TICK_LABEL_PT, add_output_args, apply_output_args,
+                         default_colors, group_colors, legend_pt, save_figure,
                          load_plot_config, out_variant, read_run_config,
                          read_table, slugify, unique_slugs, warn)
 
@@ -112,18 +80,12 @@ from plot_common import (AXIS_LABEL_PT, CURVE_BOX_ASPECT, NoData,  # noqa: E402
 # treats an actor as fallen. Reported by `summarize()`; there is no pz figure.
 LOW_Z_THRESHOLD = 0.7
 
-# Only the task-relevant kinds are plotted. `phase=start` pz is the preset's
-# fixed `slot_heights`, so a height histogram of the initial-state distribution
-# is one bar by construction and the pz question is answered by the
-# below-threshold counts `summarize()` prints. The gripper's xy is likewise a
-# single pinned pose under EER.
+# Only the task-relevant kinds are plotted.
 _KIND_ORDER = ("obj", "recep")
 
-# (N, M) -> (POSE_PRESET, SLOT_ORDER). Mirrors `_NxM_PRESETS` in
-# `envs/bridge_multi.py`, which cannot be imported here because it pulls in
-# ManiSkill/SAPIEN. Only the two fields the synthetic reconstruction needs are
-# copied; the pose tables themselves come from `envs/suite.py` so there is a
-# single source of truth for the geometry.
+# (N, M) -> (POSE_PRESET, SLOT_ORDER), as `_NxM_PRESETS` in `envs/bridge_multi.py`
+# (not importable here: it needs ManiSkill). The pose tables themselves come
+# from `envs/suite.py`.
 _NXM_PRESET = {
     (2, 1): ("TwoObjectOneReceptacle", [0, 2, 1]),
     (1, 2): ("OneObjectTwoReceptacle", None),
@@ -340,22 +302,14 @@ def _robust_range(v, k: float = 6.0, pad: float = 0.01, enabled: bool = True):
 
 def _shared_limits(df: pd.DataFrame, pad: float = 0.01, robust: bool = True,
                    ws=None, scale: float = 3.0):
-    """xy limits shared by every figure one invocation writes, robust to
-    runaway actors.
+    """xy limits shared by every figure one invocation writes, robust to runaway
+    actors.
 
-    Shared, because otherwise each figure auto-scales to its own spread and a
-    tight cluster looks like a wide one — and because a degenerate one (a kind
-    whose pose is pinned) would zoom into millimetres of float noise. This is
-    what keeps separate PNGs comparable now that nothing is drawn side by side.
-
-    Robust, because actors do escape. The `low_z` detector only tests height, so
-    an object flung sideways at table height is never flagged and never
-    respawned; one that misses the table keeps falling. Both produce coordinates
-    orders of magnitude outside the 0.15 x 0.15 m workspace, and on a shared axis
-    one such point compresses every real point into a pixel.
-
-    Nothing is dropped from the data or from any count — only the VIEW is
-    bounded, and `_report_offscreen` states how many points it excludes.
+    Shared, so separate PNGs are comparable. Robust, because actors do escape (an
+    object that misses the table keeps falling), and one such point on a shared
+    axis would compress every real point into a pixel. Nothing is dropped from
+    the data or from any count: only the view is bounded, and
+    `_report_offscreen` states how many points it excludes.
     """
     if ws is not None:
         (x0, x1), (y0, y1), _ = ws
@@ -409,39 +363,27 @@ def _report_offscreen(df: pd.DataFrame, xlim, ylim, label: str = "") -> int:
 def synth_start_poses(run_dir: Path, n_draws: int, seed: int = 0,
                       segment: int = 1, episodes=None,
                       total_steps=None) -> pd.DataFrame:
-    """Reconstruct the *distribution* of segment-start poses for an old run.
+    """Reconstruct the distribution of segment-start poses for a run that did not
+    record them.
 
-    Runs recorded before the `phase` split hold end-of-segment rows only, and the
-    start poses cannot be recovered: `_initialize_episode_pre` draws them with
-    `torch.randint` on the global CUDA generator, which the VLA's action sampling
-    also consumes, and HSR draws with `np.random.choice`, which the PPO minibatch
-    shuffle also consumes. Neither index is logged, so a same-seed replay would
-    have to reproduce the entire training bit-for-bit.
+    The start poses themselves cannot be recovered (their random draws are not
+    logged), but the distribution they came from can: the sampler is uniform over
+    `xyz_configs`, a deterministic table built by
+    `envs/suite.py::generate_pose_configs` from the (N, M) preset. `n_draws` is
+    the run's own reset count, so the cloud has the sample size the run produced.
 
-    What *is* recoverable is the distribution those draws came from. The sampler
-    is uniform over a deterministic table — `xyz_configs`, built by
-    `envs/suite.py::generate_pose_configs` from the (N, M) preset with no
-    randomness at all — so drawing uniformly from that same table reproduces the
-    initial-state distribution exactly. Only the per-env identities are lost.
+    This is the right reconstruction only for a boundary that is a fresh draw (an
+    `env.reset()`); `rebuild_start_rows` decides which those are and carries every
+    other segment start over from the recorded `end`.
 
-    `n_draws` is taken from the run's own reset count, so the synthetic cloud has
-    the same sample size the real run would have produced: a T80 run (128
-    episodes x 64 envs) draws far more than a T2560 one (4 x 64), and the plots
-    show that difference in density instead of hiding it.
+    Rows come back tagged `phase="start"`, `synthetic=True`, and `segment` set by
+    the caller: 1 for episode-first starts, -1 when the run's structure could not
+    be determined and every start is synthesized.
 
-    **This is only the right reconstruction for a boundary that really is a
-    fresh draw** — i.e. an `env.reset()`. `rebuild_start_rows` decides which
-    boundaries those are and calls this for those alone; every other segment
-    start is carried over from the recorded `end` instead. See that function.
-
-    Rows come back tagged `phase="start"`, `synthetic=True`, and `segment` set
-    by the caller: 1 when these are episode-first starts, -1 when the run's
-    structure could not be determined and every start is being synthesized.
-
-    `episodes` / `total_steps` are per-draw stamps, length `n_draws`. Passing
-    them makes the synthetic rows selectable by `--step-range`, `--episode-range`
-    and `--last-episodes` like any other row; without them the rows carry -1 and
-    those filters treat them as undated (see `apply_filters`).
+    `episodes` / `total_steps` are per-draw stamps, length `n_draws`, which make
+    the rows selectable by `--step-range`, `--episode-range` and
+    `--last-episodes`; without them the rows carry -1 and count as undated (see
+    `apply_filters`).
     """
     try:
         pose_configs(_NXM_PRESET[(2, 2)][0])   # probe importability
@@ -555,15 +497,9 @@ def _carryover_is_exact(rc: dict):
 def rebuild_start_rows(run_dir: Path, df: pd.DataFrame, args) -> pd.DataFrame:
     """`phase=start` rows for a run that only recorded `phase=end`.
 
-    Only the boundaries that really are a fresh `xyz_configs` draw need
-    synthesizing. Every other segment start is a pose the run already recorded,
-    one segment earlier — `segment` in the CSV is 1-based and the recorder logs
-    the start of segment s with that same s, so the start of s is the end of
-    s-1. Synthesizing all of them (which this tool used to do) throws away
-    those measurements and replaces them with an idealized 16-site lattice; the
-    further into an episode a segment sits the more wrong that is. Measured on
-    Q1's T320, the fraction of end poses still within 1 mm of a spawn site falls
-    26.9% -> 22.2% -> 18.1% -> 15.1% across the four segments of an episode.
+    Only the boundaries that are a fresh `xyz_configs` draw are synthesized. Every
+    other segment start is a pose the run already recorded: the start of segment
+    s is the end of segment s-1.
 
     Which boundaries are fresh draws depends on the reset mode:
 
@@ -571,8 +507,8 @@ def rebuild_start_rows(run_dir: Path, df: pd.DataFrame, args) -> pd.DataFrame:
         reset_mode=none          only the very first boundary of the run
 
     Returns the rows to append to `df`. Empty when the run's structure cannot be
-    determined or the carry-over would not be exact — the caller then falls back
-    to synthesizing everything, which is the previous behaviour.
+    determined or the carry-over would not be exact; the caller then synthesizes
+    every start.
     """
     rc = read_run_config(run_dir)
     if not rc:
@@ -657,12 +593,8 @@ def rebuild_start_rows(run_dir: Path, df: pd.DataFrame, args) -> pd.DataFrame:
 
 def ensure_start_rows(run_dir: Path, df: pd.DataFrame, args, *,
                       required: bool = True) -> pd.DataFrame:
-    """Append rebuilt `phase=start` rows when `df` has none and they are wanted.
-
-    Shared by the single-run and `--config` paths. It used to live only in the
-    group loader, so `--run-dir --phase start` on a pre-`phase` run failed with
-    "no rows with phase='start'" instead of rebuilding them.
-    """
+    """Append rebuilt `phase=start` rows when `df` has none and they are wanted
+    (single-run and `--config` paths)."""
     if args.phase not in ("start", "all"):
         return df
     if (df["phase"] == "start").any():
@@ -819,13 +751,8 @@ def _new_panel():
 
 
 def report_panel(label: str, sub: pd.DataFrame) -> None:
-    """What the figure no longer says, on stderr.
-
-    The panel used to carry the point count, the synthetic share and the
-    below-`low_z` fraction in its title. The figures are captioned wherever they
-    are used, so the title is gone — but the numbers are still the ones you need
-    to read the cloud, so they are printed instead of dropped.
-    """
+    """Print a figure's point count, synthetic share and below-`low_z` fraction on
+    stderr (the figures carry no title)."""
     below = int((sub["pz"] < LOW_Z_THRESHOLD).sum())
     n_synth = int(sub["synthetic"].sum())
     synth = f", {n_synth} synthetic" if n_synth else ""
@@ -849,11 +776,9 @@ def _finish_panel(ax, *, xlim, ylim, workspace) -> None:
     ax.set_ylim(*ylim)
     ax.set_aspect("equal", adjustable="box")
     ax.grid(alpha=0.25)
-    # No legend at all: the dashed red rectangle is the workspace and the
-    # marker sizes are the per-cell counts, both caption material, and on a
-    # square panel fitted to the cloud any key lands on the points.
-    # The axes ARE labelled: every figure is the same top-down table view, but
-    # without the names the reader has to be told which way x runs.
+    # No legend: the dashed rectangle is the workspace and the marker sizes are
+    # the per-cell counts, both caption material. The axes are labelled so the
+    # reader knows which way x runs.
     ax.set_xlabel("x (m)", fontsize=AXIS_LABEL_PT)
     ax.set_ylabel("y (m)", fontsize=AXIS_LABEL_PT)
     ax.tick_params(labelsize=TICK_LABEL_PT)
@@ -866,12 +791,10 @@ DEFAULT_DENSITY = "emphasis"
 # specks at the default x3 workspace view.
 DEFAULT_BIN_SIZE = {"emphasis": 0.005, "size": 0.005, "shade": 0.01,
                     "scatter": 0.005}
-# `emphasis`: a cell needs at least this many points to be drawn enlarged. Below
-# it the plain scatter already shows the points faithfully. `None` = automatic:
-# DENSE_FRACTION of the figure's points, at least DENSE_FLOOR. A fixed count does
-# not fit both a whole-run figure and a per-task one holding 1/16 of its points.
-# On Q2 (8192 points/figure, 5 mm cells) the automatic 50 marks ~15 obj and ~30
-# recep cells — the spawn / reset sites — out of 1300 and 400 occupied.
+# `emphasis`: a cell needs at least this many points to be drawn enlarged.
+# `None` = automatic: DENSE_FRACTION of the figure's points, at least
+# DENSE_FLOOR (a fixed count does not fit both a whole-run figure and a
+# per-task one).
 DEFAULT_DENSE_MIN = None
 DENSE_FRACTION = 0.006
 DENSE_FLOOR = 5
@@ -980,8 +903,8 @@ def _draw_cloud(fig, ax, sub: pd.DataFrame, *, xlim, ylim, density: str,
     size     one marker per `bin_size` cell, AREA proportional to the count
     shade    one filled cell per `bin_size` cell, shade from light to `color`
              on a log scale (counts on the lattice sites are 1000x the rest)
-    scatter  every point, as before: coloured by episode when `episode_range`
-             is given, else in `color`
+    scatter  every point: coloured by episode when `episode_range` is given,
+             else in `color`
     """
     if hexbin:
         hb = ax.hexbin(sub["px"], sub["py"], gridsize=45, cmap="viridis",
@@ -1057,11 +980,7 @@ def _draw_cloud(fig, ax, sub: pd.DataFrame, *, xlim, ylim, density: str,
 
 
 def _save_panel(fig, out_path: Path) -> Path:
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=120, bbox_inches="tight")
-    plt.close(fig)
-    return out_path
+    return save_figure(fig, out_path)
 
 
 def _announce_view(ws, scale: float, xlim, ylim) -> None:
@@ -1184,10 +1103,7 @@ def render(df: pd.DataFrame, out_base: Path, *, hexbin: bool, workspace,
                     count_max=c_max, dense_min=dense_min,
                                 count_legend=False)
         report_panel(f"{label} {kind}".strip(), sub)
-        # A single distinct xy means the pose is pinned rather than sparsely
-        # sampled. Say so; a lone dot on a clipped axis is otherwise easy to
-        # misread as missing data — and the figure no longer has a title to
-        # carry the warning.
+        # A single distinct xy means the pose is pinned, not sparsely sampled; say so.
         spread = max(sub["px"].max() - sub["px"].min(),
                      sub["py"].max() - sub["py"].min())
         if spread < 1e-9:
@@ -1498,7 +1414,7 @@ def render_groups_by_item(cfg, out_base: Path, *, args) -> list:
         # corner inside it is free. The axes' own legend (not add_artist), so
         # `bbox_inches="tight"` keeps it in the saved image.
         ax.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.01),
-                  ncol=2, fontsize=legend_pt(-2), frameon=False,
+                  ncol=2, fontsize=legend_pt(-2),
                   handletextpad=0.2, columnspacing=1.0)
         _finish_panel(ax, xlim=xlim, ylim=ylim, workspace=args.workspace)
         if task:
@@ -1605,7 +1521,7 @@ def render_scenes(cfg, out_base: Path, *, args) -> list:
             emphasis_legend(ax, color="0.45", c_max=c_max, dense_min=dense_min,
                             bin_size=args.bin_size)
         ax.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.01),
-                  ncol=len(handles), fontsize=legend_pt(-2), frameon=False,
+                  ncol=len(handles), fontsize=legend_pt(-2),
                   handletextpad=0.2, columnspacing=1.0)
         _finish_panel(ax, xlim=xlim, ylim=ylim, workspace=args.workspace)
         scene_dir = out_base.with_name(f"{out_base.stem}_{slugs[label]}_by_scene")
@@ -1627,13 +1543,12 @@ def render_groups(cfg, out_base: Path, *, args) -> list:
     scale = args.workspace_scale
     ws = None if args.no_clip else workspace_extent(
         [d for g in cfg.groups for ch in g.chains for d in ch])
-    colors = default_colors(len(cfg.groups))
+    colors = list(group_colors(cfg.groups).values())
     slugs = unique_slugs([g.label for g in cfg.groups])
 
     import copy
     ranges = split_step_ranges(args.step_range)
-    # Only tagged when there is something to tell apart, so a single-range run
-    # keeps its old filenames.
+    # Tagged only when there are several ranges to tell apart.
     range_tags = ({r: step_range_tag(r) for r in ranges} if len(ranges) > 1
                   else {ranges[0]: None})
 
@@ -1686,12 +1601,8 @@ def render_groups(cfg, out_base: Path, *, args) -> list:
         _report_offscreen(sub, xlim, ylim, tag)
         report_panel(tag, sub)
         fig, ax = _new_panel()
-        # One style for recorded and synthetic rows. The synthetic rows are no
-        # longer a stand-in for the whole run: `rebuild_start_rows` synthesizes
-        # only the boundaries that really are an `env.reset()` draw, and for
-        # those the uniform draw over `xyz_configs` IS the initial-state
-        # distribution — the same quantity the recorded rows carry. The
-        # synthetic share is reported by `report_panel`.
+        # One style for recorded and synthetic rows; the synthetic share is
+        # reported by `report_panel`.
         _draw_cloud(fig, ax, sub, xlim=xlim, ylim=ylim, density=args.density,
                     bin_size=args.bin_size, hexbin=args.hexbin, color=color,
                     count_max=c_max, dense_min=args.dense_min,
@@ -1723,7 +1634,7 @@ def summarize(df: pd.DataFrame) -> None:
               f"below_low_z={below}", file=sys.stderr)
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(
         "plot_segment_positions",
         description="Per-segment (per-80-step) actor position distribution from segment_pose.csv",
@@ -1733,12 +1644,11 @@ def main():
     src.add_argument("--csv", help="path to segment_pose.csv directly")
     src.add_argument("--config", help="JSON describing several groups of runs "
                                       "(see plotting/plot_common.py); one column per group")
+    add_output_args(p)
     p.add_argument("--out", default=None,
-                   help="output PNG BASE path; each figure appends its own "
-                        "suffix, e.g. `--out fig.png` writes fig_obj.png and "
-                        "fig_recep.png (in --config mode, fig_<group>_<kind>.png). "
-                        "Default: <run-dir>/segment_positions.png, or "
-                        "<out_dir>/<name>_segment_positions.png in --config mode")
+                   help="exact BASE path of the PNGs, instead of "
+                        "<out_dir>/<name>_segment_positions.png; each figure "
+                        "appends its own suffix (_obj, _recep, _<group>_<kind>)")
     p.add_argument("--no-synth", action="store_true",
                    help="for a run that recorded no phase=start rows, omit the "
                         "env.reset() boundaries instead of drawing them from the "
@@ -1840,7 +1750,7 @@ def main():
                         "bounds you are validating). The bounds are negative, so "
                         "use the '=' form or argparse reads them as a flag: "
                         "--workspace=-0.235,-0.085,-0.075,0.075")
-    args = p.parse_args()
+    args = p.parse_args(argv)
 
     if args.workspace:
         try:
@@ -1852,7 +1762,7 @@ def main():
     workspace = args.workspace
 
     if args.config:
-        cfg = load_plot_config(args.config)
+        cfg = apply_output_args(load_plot_config(args.config), args)
         # Config supplies defaults; anything given on the CLI wins.
         args.actor_kind = cfg.option("actor_kind", args.actor_kind, "all")
         args.phase = cfg.option("phase", args.phase, "start")
@@ -1895,7 +1805,10 @@ def main():
     df = apply_filters(df, args, csv_path)
     summarize(df)
 
-    out = Path(args.out) if args.out else csv_path.with_name("segment_positions.png")
+    out_dir = (Path(args.out_dir).expanduser().resolve() if args.out_dir
+               else csv_path.parent)
+    out = (Path(args.out) if args.out
+           else out_dir / f"{args.name + '_' if args.name else ''}segment_positions.png")
     label = {"start": "segment-start", "end": "segment-end", "all": "segment-boundary"}[args.phase]
     for path in render(df, out, hexbin=args.hexbin, workspace=workspace,
                        label=label, robust=not args.no_clip, ws=ws,

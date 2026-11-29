@@ -28,16 +28,16 @@ Outputs (under --out-dir)::
     labels.csv               one row per probe (columns: see `ROW_KEYS`)
     sweep_config.json        the arguments + grid, for provenance
 
-`labels.csv` + `images/` are the input of `tools/hsr_vlm_judge.py`.
+`labels.csv` + `images/` are the input of `history/hsr_vlm/hsr_vlm_judge.py`.
 
 Usage::
 
     cd CRONOS
     # smoke test (2 batches, 4 envs per group):
-    CUDA_VISIBLE_DEVICES=0 python tools/hsr_position_sweep.py \\
+    CUDA_VISIBLE_DEVICES=0 python history/hsr_vlm/hsr_position_sweep.py \\
         --out-dir /path/to/sweep_smoke --envs-per-group 4 --max-batches 2
     # full sweep:
-    CUDA_VISIBLE_DEVICES=0 python tools/hsr_position_sweep.py --out-dir /path/to/sweep
+    CUDA_VISIBLE_DEVICES=0 python history/hsr_vlm/hsr_position_sweep.py --out-dir /path/to/sweep
 """
 
 from __future__ import annotations
@@ -52,9 +52,9 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-CRONOS_DIR = Path(__file__).resolve().parents[1]
+CRONOS_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = CRONOS_DIR / "configs" / "four_group_sequential_2x2.yaml"
 
 ROW_KEYS = [

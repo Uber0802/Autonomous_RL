@@ -27,7 +27,7 @@ from envs.suite import TaskSuite
 from envs.scheduler import TaskScheduler
 from envs import rng_streams
 from oom_report import is_oom, write_oom_report
-import envs.bridge_multi  # Trigger environment registration
+import envs.bridge_multi  # registers PickPlaceNxM-v1
 import envs.stack_cube  # registers StackCubeBridge-v1
 from training.ppo import CronosPPO, aggregate_train_results
 from training.grpo import CronosGRPO
@@ -39,20 +39,22 @@ from mani_skill.utils.visualization.misc import images_to_video
 @dataclass
 class Args:
     # --- Run ---
+
     name: str = "CRONOS-PPO"
     seed: int = 0
     resume_episode: int = 0
-    # Scene (layouts, HSR respawns, training-time eval layouts) and task schedule
-    # draw from separate keyed CPU streams (envs/rng_streams.py), so neither the
-    # task order nor GPU action sampling moves a scene. --legacy-rng restores the
-    # pre-V0.99 global-generator draws (bit-exact with older runs).
+    # Scenes (layouts, HSR respawns, training-time eval layouts) and the task
+    # schedule draw from separate keyed CPU streams (envs/rng_streams.py), so
+    # neither the task order nor GPU action sampling moves a scene. --legacy-rng
+    # draws them from the global generators instead.
     legacy_rng: bool = False
 
     # --- Environment ---
-    # PickPlaceNxM-v1 — pick the (N, M) shape via --env_n / --env_m.
+
+    # PickPlaceNxM-v1 (shape from --env-n / --env-m) or StackCubeBridge-v1.
     env_id: str = "PickPlaceNxM-v1"
-    env_n: int = 2  # number of objects (carrots)
-    env_m: int = 2  # number of receptacles (plates)
+    env_n: int = 2  # number of objects
+    env_m: int = 2  # number of receptacles
     num_envs: int = 64
     obj_set: str = "rand"
     obj1_index: int = 7             # 1-based object indices (passed to env via options)
@@ -64,141 +66,91 @@ class Args:
     scene: str = ""                 # named scene (empty = default lighting/overlay)
 
     # --- Training lengths ---
+
     segment_len: int = 80           # ManiSkill horizon — one robot execution segment
-    episode_len: int = 320          # full rollout between hard resets (non-episodic)
+    episode_len: int = 320          # steps between scene resets (the reset interval T)
     task_len: int = 80              # steps between task switches (usually = segment_len)
     ppo_update_len: int = 160       # steps accumulated before one PPO update
 
     # --- Stopping conditions (all RELATIVE to this run, not cumulative) ---
+
     max_episodes: int = 32          # how many episodes to run in THIS invocation
     max_steps: int = 0              # env-step budget for THIS run; 0 = derive from max_episodes
     max_reset: int = 8192           # reset budget for THIS run; added to prior resets from checkpoint
 
     # --- Task control ---
+
     config_path: str = ""           # YAML experiment config (overrides below when set)
     task_order: str = "sequential"  # sequential | pure_random | sequence_random
     task_filter: str = ""           # comma-separated indices or task strings; empty = all
 
     # --- Non-episodic reset ---
+
     reset_mode: str = "per_episode"  # per_episode | none
     reset_robot: bool = True
     reset_unsuitable: bool = False
     unsuitable_detector: str = "low_z"
-    # HSR respawn scope.
-    #   "per_env"   (default) — for any env where the detector flagged either
-    #                obj or recep, respawn BOTH actors of that env. Other envs
-    #                untouched. Matches the "reset this env's task" semantic.
-    #   "per_actor"          — respawn only the specific actor (obj OR recep)
-    #                that tripped. Other actors of the same env stay put.
-    #   "all"                — respawn every actor of every env whenever any
-    #                env trips. Visually uniform across the batch.
-    # YAML can override via `unsuitable_detector.reset_scope`.
+    # HSR respawn scope:
+    #   per_env    respawn the object and the receptacle of every flagged env
+    #   per_actor  respawn only the flagged actor
+    #   all        respawn every env whenever any env is flagged
+    # A YAML `unsuitable_detector.reset_scope` overrides it.
     hsr_reset_scope: str = "per_env"
-    # Dump the full pose state (every object slot, every receptacle slot, and the
-    # gripper — position + quaternion) at the END of every segment, before any
-    # HSR/LSR reset, to glob/segment_pose.csv. On by default: the record is
-    # cheap (num_envs x (N+M+1) rows per segment) and is the only source for
-    # where objects actually came to rest. Disable with --no-record-segment-pose.
+    # Write every object / receptacle slot and the gripper (position +
+    # quaternion) at every segment boundary to glob/segment_pose.csv.
     record_segment_pose: bool = True
-    # Which side of the segment boundary to dump. A boundary is not a single
-    # instant: the end-of-segment state and the start of the next one are
-    # separated by HSR's actor respawn and by EER's `reset_robot()`, whose
-    # `_settle(0.5)` also lets objects drift. At an episode boundary they are
-    # separated by a full `env.reset()`.
-    #   "start" — the state each segment BEGINS from, i.e. after every reset at
-    #             that boundary has fired. This is the initial-state
-    #             distribution the forward policy actually faces, and what
-    #             --backward-goal (perturbation) is meant to widen.
-    #   "end"   — the steady state the policy produced, before any reset. What
-    #             `workspace_aabb` bounds should be anchored from.
-    #   "both"  — both, distinguished by the `phase` column (default; the record
-    #             is cheap and the two answer different questions).
+    # Which side of a segment boundary to record:
+    #   start  the state the next segment begins from, after the boundary's resets
+    #   end    the state the policy produced, before them
+    #   both   both, told apart by the `phase` column
     segment_pose_phase: str = "both"   # start | end | both
-    # Deprecated alias for --record-segment-pose. The old flag wrote
-    # end_of_segment_xyz.csv with only the task-selected pair and only xyz;
-    # it now enables the superset recorder. Kept so existing launch scripts
-    # keep working.
+    # Deprecated alias of --record-segment-pose.
     record_end_of_segment_xyz: bool = False
     enable_backward: bool = False
     backward_interval: int = 1
-    # Perturbation (arXiv:2004.12570 §4.1), implemented through the LSR reset
-    # goal rather than through a separate exploration controller. A reset policy
-    # that always drives the object back to the SAME canonical state keeps the
-    # forward policy's start-state distribution narrow, which is precisely the
-    # failure the paper identifies. Letting the reset segment sometimes place
-    # the object on a DIFFERENT receptacle widens that distribution using only
-    # tasks that already exist in the pool.
-    #   "table" — always "put X on table" (historical LSR; default, and the
-    #             path is byte-identical to before this option existed)
-    #   "recep" — always another receptacle, chosen != the forward task's
-    #   "mixed" — per-env, per-segment draw between the two
-    # Requires --enable-backward; an env with only one receptacle falls back to
-    # the table goal.
+    # Perturbation: the goal of the LSR reset segment.
+    #   table  always "put X on table"
+    #   recep  always a receptacle other than the forward task's
+    #   mixed  per-env, per-segment draw between the two (--backward-recep-prob)
+    # Needs --enable-backward; an env with one receptacle falls back to `table`.
     backward_goal: str = "table"       # table | recep | mixed
     backward_recep_prob: float = 0.5   # P(receptacle variant) under "mixed"
     num_groups: int = 0             # 0 = dynamically scale with available tasks
 
     # --- Algorithm ---
-    # `ppo` (actor-critic, GAE) or `grpo` (critic-free, group-normalized
-    # reward-to-go). Names follow AutoRL/RL4VLA so configs transfer.
+
+    # ppo (actor-critic, GAE) or grpo (critic-free, group-normalized reward-to-go).
     alg_name: str = "ppo"                # ppo | grpo
-    # AutoRL's `alg_grpo_fix`: compute the reward statistics from NON-ZERO
-    # rewards only. The shaped reward is a potential difference, so most steps
-    # are exactly 0; including them would drag the mean to ~0 and make the std
-    # a measure of sparsity rather than of policy spread.
+    # GRPO: compute the reward statistics from non-zero rewards only. The shaped
+    # reward is a potential difference, so most steps are exactly 0.
     alg_grpo_fix: bool = True
-    # What counts as one GRPO group. Three nesting levels, widest to narrowest.
-    # ALL of them are scoped to a single segment — the group is (segment, block)
-    # — so the ladder is a clean nesting. Sizes in brackets are for
-    # `four_group_sequential_2x2` (64 envs = 4 YAML groups x 16 envs, 4 unique
-    # tasks per group).
-    #   "batch" [64] — one group per segment: every env, no further grouping.
-    #                  This is AutoRL's statistic: its `train_grpo` runs on a
-    #                  buffer holding exactly one segment of `num_envs`
-    #                  trajectories, so `compute_returns_grpo` pools precisely
-    #                  these 64. Verified bit-identical.
-    #   "scene" [16] — one group per (segment, YAML group). Envs compared share
-    #                  the same objects, receptacles and background overlay, but
-    #                  may be running different tasks within that scene.
-    #   "task"  [4]  — one group per (segment, fan-out sub-block). Only envs that
-    #                  ran the SAME (object, receptacle) in the SAME segment are
-    #                  compared. Narrowest and most apples-to-apples, but the
-    #                  group can get small enough that its rewards are often all
-    #                  identical — see the startup warning and
-    #                  `grpo_adv_zero_frac`.
-    # NOTE: "scene" here means a YAML `groups:` entry. It is unrelated to
-    # `--scene` (the named lighting/overlay spec in `envs/scenes.py`) and to the
-    # `scene` column in `eval_success.csv`.
+    # GRPO group, always within one segment (sizes for four_group_sequential_2x2):
+    #   batch [64]  every env of the segment
+    #   scene [16]  one group per YAML group (same objects, receptacles, background)
+    #   task  [4]   one group per fan-out sub-block (same object and receptacle)
+    # "scene" here is a YAML `groups:` entry, not `--scene`.
     grpo_group_scope: str = "batch"      # batch | scene | task
-    # What to divide the group-centred rewards by.
-    #   "group"  — that group's own std (AutoRL / textbook GRPO).
-    #   "global" — the std over the whole update. Groups are centred
-    #              independently but weighted equally, which removes the
-    #              difficulty bias per-group std introduces while keeping the
-    #              gradient scale stable.
-    #   "none"   — centring only (Dr. GRPO style).
-    # Under `grpo_group_scope=batch` the group IS the whole update, so "group"
-    # and "global" are the same thing.
+    # What the group-centred rewards are divided by:
+    #   group   the group's own std
+    #   global  the std over the whole update
+    #   none    centring only
+    # With grpo_group_scope=batch, `group` and `global` are the same.
     grpo_std_scope: str = "group"        # group | global | none
 
     # --- PPO / buffer ---
+
     alg_ppo_epoch: int = 1
-    alg_gradient_accum: int = 20    # phaseO-5 attempted 20→4 (mb 8→40 + LM-trunk checkpointing);
-                                    # parity GREEN but 0.72× rollback speedup — checkpointing recompute
-                                    # tax outweighed the per-minibatch overhead savings. Reverted.
+    alg_gradient_accum: int = 20
     alg_entropy_coef: float = 0.0
     buffer_gamma: float = 0.99
     buffer_lambda: float = 0.95
-    buffer_minibatch: int = 8       # phaseO-5 attempted 8→40; reverted (slower under checkpointing)
-    buffer_inferbatch: int = 32     # phaseO-1 attempted 32→64; reverted (parity FAIL + no speedup at fixture)
+    buffer_minibatch: int = 8
+    buffer_inferbatch: int = 32
 
     # --- VLA model ---
-    # `policy` selects which adapter to instantiate. The default (`openvla`)
-    # uses OpenVLA; `spatialvla` swaps in the SpatialVLA adapter from
-    # `simpler_env.policies.spatialvla.spatialvla_train`. The default `vla_path`
-    # / `vla_unnorm_key` follow the OpenVLA path; YAML training configs
-    # (e.g. `configs/spatialvla_2x2_train.yaml`) override them to SpatialVLA's
-    # `IPEC-COMMUNITY/spatialvla-4b-224-sft-bridge` + the `bridge_orig/1.0.0` key.
+
+    # Policy adapter: openvla or spatialvla. vla_path / vla_unnorm_key default to
+    # OpenVLA; a YAML config can set all three (configs/spatialvla_2x2_train.yaml).
     policy: str = "openvla"          # "openvla" | "spatialvla"
     vla_path: str = "openvla/openvla-7b"
     vla_load_path: str = ""
@@ -213,17 +165,16 @@ class Args:
     vla_temperature_eval: float = 0.6
 
     # --- Evaluation ---
+
     eval_interval: int = 4
-    # 2 eval episodes per round: with num_envs=64 fan-out across 4 tasks, each
-    # episode contributes 16 trials/task → 2 episodes = 32 trials/task per mid-
-    # training eval, above the McNemar gate's 24-trial floor.
+    # Episodes per training-time eval; every env runs one task per episode.
     num_eval_episode: int = 4
     eval_at_start: bool = False     # run eval before first training episode
     eval_single: bool = False
     eval_sequential: bool = False
     # Standalone eval (--eval-single / --eval-sequential) settings; same names and
-    # meaning as eval_only.py, and settable from the config's `eval:` block. CLI
-    # wins over YAML. See evaluation/plan.py::EVAL_SETTING_SPEC.
+    # meaning as eval_only.py, also settable from the config's `eval:` block (CLI
+    # wins). See evaluation/plan.py::EVAL_SETTING_SPEC.
     eval_mode: str = "sequential"
     eval_pose_sets: int = 1
     eval_rounds: str = "all"
@@ -239,21 +190,17 @@ class Args:
     eval_pose_phase: str = "both"
     vla_checkpoint_interval: int = 8
     resume_from: str = ""           # path to checkpoint dir (auto-loads config + weights)
-    # Non-episodic resume (`reset_mode=none` only). A new process has no live
-    # scene, so the first episode of a resumed run calls `env.reset()` and every
-    # object is re-randomised (and that reset is counted). With --resume-scene the
-    # scene is put back where the checkpoint's last episode left it, from the
-    # prior run's `segment_pose.csv` (phase=end of the episode's last segment):
-    # every object/receptacle slot gets its recorded pose, that boundary's HSR
-    # respawn is replayed (not re-counted: the prior run already counted it),
-    # then the next task and EER apply as at any boundary. The reset is not
-    # counted. Not restored: object velocities (at rest at a boundary) and the
-    # arm (EER re-homes it at every boundary anyway).
+    # With --resume-from and --reset-mode none: restore the scene the checkpoint's
+    # run left (object / receptacle poses from its segment_pose.csv) instead of the
+    # re-randomised scene a new process starts with. That boundary's HSR is
+    # replayed and the reset is not counted. Object velocities and the arm pose are
+    # not restored.
     resume_scene: bool = False
     # segment_pose.csv to restore from; empty = <resume_from>/../segment_pose.csv
     resume_scene_pose: str = ""
 
     # --- Logging ---
+
     wandb: bool = True
     wandb_dir: str = ""
     record_video: bool = True
@@ -261,9 +208,7 @@ class Args:
     eval_report: str = "eval_report.txt"    # per-eval success rate summary (in glob_dir)
     log_file: str = "run.log"               # tee of stdout for the whole run (in the wandb files/ dir, NOT glob/); empty string disables
 
-# `RewardShaper` goal mode -> the `direction` value in rollout_success.csv.
-# "backward" (not "backward_table") keeps every pre-perturbation run's CSV
-# byte-identical, so old and new files stay directly comparable.
+# RewardShaper goal mode -> `direction` column of rollout_success.csv.
 _DIRECTION_LABEL = {0: "forward", 1: "backward", 2: "backward_recep"}
 
 
@@ -272,16 +217,14 @@ class CronosRunner:
     
     def __init__(self, args):
         self.args = args
-        # Where the run is, for the OOM report (`oom_report.py`). Updated at phase
-        # boundaries only, so it costs nothing per step.
+        # Where the run is, for the OOM report (oom_report.py).
         self.oom_context = {"phase": "init"}
-        # --resume_from auto-sets vla_load_path from checkpoint dir
+        # --resume-from sets vla_load_path from the checkpoint dir
         if args.resume_from:
             ckpt = Path(args.resume_from)
             if not ckpt.exists():
                 raise FileNotFoundError(f"--resume_from path does not exist: {ckpt}")
             args.vla_load_path = str(ckpt)
-            # Load scheduler state if available
             sched_path = ckpt / "scheduler_state.json"
             if sched_path.exists():
                 self._resume_scheduler_state = json.loads(sched_path.read_text())
@@ -290,21 +233,18 @@ class CronosRunner:
         self.iteration = args.resume_episode
         self._validate_args()
 
-        # Set seed for deterministic alignment (matching AutoRL exactly)
         np.random.seed(args.seed)
         random.seed(args.seed)
         torch.manual_seed(args.seed)
         
-        # Initialize WandB
         wandb_kwargs = dict(
             project="CRONOS",
             name=args.name,
             config=args.__dict__,
             mode="online" if args.wandb else "offline",
         )
-        # Create + validate the root dir BEFORE wandb.init. Passing a relative,
-        # not-yet-existing path (what scripts/train.sh does) makes wandb fall
-        # back to the system temp dir with only a termwarn — see run_paths.py.
+        # Create and validate the root dir before wandb.init: wandb falls back to the
+        # system temp dir on a path it cannot use (see run_paths.py).
         wandb_root = prepare_wandb_dir(args.wandb_dir)
         if wandb_root:
             wandb_kwargs["dir"] = wandb_root
@@ -313,9 +253,8 @@ class CronosRunner:
         # X-axis: all metrics keyed on total_steps (environment steps)
         wandb.define_metric("total_steps")
         wandb.define_metric("eval_*", step_metric="total_steps")
-        # `glob/` is a SIBLING of `files/`, not a child — so wandb does NOT
-        # upload it. Everything durable (CSVs, checkpoints, videos) lives here
-        # and is local-only; only `files/` is synced to the wandb cloud.
+        # glob/ is a sibling of files/, so wandb does not upload it: CSVs, checkpoints
+        # and videos stay local.
         self.glob_dir = Path(run.dir).parent / "glob"
         self.glob_dir.mkdir(parents=True, exist_ok=True)
         self.files_dir = Path(run.dir)  # wandb files/ dir (auto-synced)
@@ -333,16 +272,14 @@ class CronosRunner:
                     for st in self.streams: st.flush()
             sys.stdout = _Tee(sys.__stdout__, log_fp)
 
-        # SuccessRecorder — dual-axis CSVs + wandb 5-chart panel + counters.json
         self.recorder = SuccessRecorder(self.glob_dir)
 
-        # pre-init config dump — written BEFORE any SAPIEN scene is
-        # constructed, so a crash during env init still leaves an on-disk
-        # snapshot of exactly what was attempted.
+        # Written before the env is built, so a crash during init still leaves a
+        # record of what was attempted.
         self._dump_run_config()
 
-        # config_history.jsonl — append initial or resume entry.
-        # Load previous config from checkpoint's run_config.json for diff.
+        # config_history.jsonl: initial or resume entry, with the diff against the
+        # checkpoint's run_config.json.
         prev_config = None
         if args.resume_from:
             prev_config_path = Path(args.resume_from).parent / "run_config.json"
@@ -358,23 +295,17 @@ class CronosRunner:
             self._append_config_history("resume", episode=args.resume_episode,
                                          prev_config=prev_config)
 
-        # Device Management (AutoRL style)
         device_id = 0
         device_id_other = 1 if torch.cuda.device_count() > 1 else 0
         self.device = torch.device(f"cuda:{device_id}")
         
-        # load YAML config BEFORE env creation (env_n/env_m must be
-        # set first). The following this BEFORE policy creation so a YAML-pinned
-        # `policy` / `vla_path` / `vla_unnorm_key` takes effect on the
-        # adapter constructor (rather than after the wrong policy is already
-        # loaded).
+        # YAML config before the env (env_n / env_m) and before the policy (a YAML
+        # `policy` / `vla_path` / `vla_unnorm_key` must reach the adapter constructor).
         self.yaml_config = None
         if args.config_path:
             from envs.config import load_cronos_config
             self.yaml_config = load_cronos_config(args.config_path)
-            # YAML env params → Args (CLI overrides YAML). The following the
-            # `policy` switch and per-policy VLA fields so a training config can
-            # pin them without re-stating them on every command line.
+            # YAML -> Args; a flag given on the command line wins.
             for field_name in ("env_n", "env_m", "num_envs",
                                "obj1_index", "obj2_index", "obj3_index",
                                "plate1_index", "plate2_index", "plate3_index",
@@ -400,11 +331,8 @@ class CronosRunner:
                 print(f"[eval] WARNING: {w}")
             self._dump_run_config()   # the first dump predates the resolution
 
-        # Initialize Policy (matching AutoRL order: policy before env).
-        # `--policy` switch: pick the adapter at construction time. Each
-        # adapter exposes the same surface (`get_action`, `evaluate_actions`,
-        # `get_value`, `prep_rollout/training`, `save/load`) and an
-        # `act_token_len` attribute used to size the replay buffer.
+        # Policy adapter. Both expose get_action / evaluate_actions / get_value /
+        # save / load and `act_token_len`, which sizes the replay buffer.
         if args.policy == "spatialvla":
             from simpler_env.policies.spatialvla.spatialvla_train import SpatialVLAPolicy as _Policy
         elif args.policy == "openvla":
@@ -415,26 +343,18 @@ class CronosRunner:
                 "'openvla' or 'spatialvla'."
             )
         self.policy = _Policy(args, device_id=device_id_other)
-        # PPO or GRPO — same constructor signature, same `train_epoch` contract
-        # (list of per-minibatch dicts), so `_run_ppo_update` and
-        # `aggregate_train_results` are shared.
+        # PPO and GRPO share the constructor signature and the train_epoch contract.
         if args.alg_name == "grpo":
             self.trainer = CronosGRPO(args, self.policy)
         else:
             self.trainer = CronosPPO(args, self.policy)
 
-        # Initialize Env AFTER config + policy (env_n/env_m now correct)
         unnorm_state = self.policy.vla.get_action_stats(args.vla_unnorm_key)
         self.suite = TaskSuite()
-        # forward the YAML `unsuitable_detector` block (if present)
-        # so the wrapper can build a parametric workspace-AABB detector.
+        # The YAML `unsuitable_detector` block, if any, configures the HSR detector.
         det_cfg = getattr(self.yaml_config, "unsuitable_detector", None) if self.yaml_config else None
-        # action_tokenizer routing (mirrors eval_only.py:174 / wrapper.py:188-216):
-        # OpenVLA decodes via the wrapper's built-in 256-bin `bin_centers` table
-        # (`action_tokenizer=None`); SpatialVLA passes its live
-        # `SpatialActionTokenizer` so the wrapper's `_process_action`
-        # SpatialVLA branch decodes the 3-token sequence per
-        # `processing_spatialvla.py:247-250`. The following the runtime switch.
+        # OpenVLA actions are decoded by the wrapper's own 256-bin table; SpatialVLA
+        # passes its action tokenizer.
         wrapper_action_tokenizer = None
         if args.policy == "spatialvla":
             wrapper_action_tokenizer = self.policy.vla.action_tokenizer
@@ -442,7 +362,6 @@ class CronosRunner:
                                  unsuitable_detector_cfg=det_cfg,
                                  action_tokenizer=wrapper_action_tokenizer)
 
-        # Parse task_filter from CLI string or YAML
         task_filter = None
         if args.task_filter:
             parts = [p.strip() for p in args.task_filter.split(",")]
@@ -455,28 +374,23 @@ class CronosRunner:
         elif self.yaml_config and self.yaml_config.task_filter:
             task_filter = self.yaml_config.task_filter
 
-        # Get task pool from env (CronosWrapper.__init__ already performs a seeded reset)
         task_pool = self.env.get_task_pool()
 
-        # resolve symbolic refs (obj1, recep2, ...) in YAML groups + task_filter
+        # Resolve symbolic refs (obj1, recep2, ...) in YAML groups and task_filter
         from envs.config import resolve_symbolic_task, has_symbolic_refs, build_obj_recep_name_maps
         from envs.scheduler import GroupState
         obj_names, recep_names = self._build_symbolic_map(task_pool)
 
-        # Build per-group GroupState from YAML or auto-generate from flat task_pool
+        # Per-group GroupState from the YAML, or one group from the flat task pool
         group_states = []
         if self.yaml_config and self.yaml_config.groups:
-            # access model_db for per-group symbolic resolution
             env_unwrapped = self.env.env.unwrapped
             model_db_carrot = env_unwrapped.model_db_carrot
             model_db_plate = env_unwrapped.model_db_plate
 
-            # New per-group format
             for g in self.yaml_config.groups:
-                # per-group symbolic maps from this group's own obj/recep indices
                 g_obj_names, g_recep_names = build_obj_recep_name_maps(
                     g.obj, g.recep, model_db_carrot, model_db_plate)
-                # Resolve symbolic refs in task_sequence and eval_tasks
                 resolved_seq = [
                     resolve_symbolic_task(t, g_obj_names, g_recep_names) if has_symbolic_refs(t) else t
                     for t in g.task_sequence
@@ -497,10 +411,10 @@ class CronosRunner:
                 num_envs=args.num_envs,
                 fan_out=self.yaml_config.fan_out,
             )
-            # pass group specs to wrapper for per-env object indices
+            # Per-env object indices for the wrapper
             self.env.set_group_specs(self.yaml_config.groups)
         else:
-            # Legacy flat path: use env-provided task pool with optional filter
+            # No YAML groups: the env's task pool, optionally filtered
             if task_filter:
                 task_filter = [
                     resolve_symbolic_task(t, obj_names, recep_names)
@@ -520,7 +434,7 @@ class CronosRunner:
         if not args.legacy_rng:
             self.scheduler.set_rng(rng_streams.task_rng(args.seed))
 
-        # restore scheduler cursor from checkpoint if available
+        # Scheduler cursor from the checkpoint
         if hasattr(self, '_resume_scheduler_state'):
             self.scheduler.load_state(self._resume_scheduler_state)
             print(f"[SCHEDULER] restored cursor from checkpoint")
@@ -529,32 +443,24 @@ class CronosRunner:
         # GRPO grouping: per-env sub-block id, fixed for the whole run.
         self._build_grpo_env_blocks()
 
-        # Dedicated RNG for the backward-goal draw, so turning perturbation on
-        # does not shift the global `random` stream (which the scheduler and
-        # the env's pose sampling still draw from under --legacy-rng; by
-        # default they use `rng_streams.task_rng` / `scene_ids`). Seeded off
-        # args.seed, so the draw is reproducible.
+        # Own RNG for the backward-goal draw, so perturbation does not shift any other
+        # random stream.
         self._backward_rng = random.Random(args.seed + 977)
 
-        # buffer width comes from the policy, NOT from
-        # `get_action_dim` (= continuous DoF = 7 for both backends, drives the
-        # wrapper decoder). For OpenVLA tokens==DoF==7; for SpatialVLA
-        # tokens=3 / DoF=7. Reading `act_token_len` off the live policy keeps
-        # them aligned without re-deriving from `vla_path`.
+        # Buffer width = action tokens per step (OpenVLA 7, SpatialVLA 3), not the 7
+        # continuous DoF.
         self.buffer = CronosReplayBuffer(args, act_dim=self.policy.act_token_len)
 
-        # deterministic mmap cleanup on SIGINT. atexit alone races
-        # against still-open mmap fds at interpreter shutdown, producing the
-        # ENOTEMPTY silly-rename error
+        # Clean the mmap files up on SIGINT too: atexit alone runs too late.
         atexit.register(self.buffer.cleanup)
         self._install_sigint_handler()
 
-        # Reset tracking — restore from checkpoint if available
+        # Reset counters, continued from the checkpoint when there is one
         self.hard_reset_count = 0
         self.soft_reset_count = 0
         if args.vla_load_path:
             self._restore_training_state(args.vla_load_path)
-            # Sync strategy counter so it continues from checkpoint value
+            # The strategy's counter continues from the checkpoint value
             self.env.reset_strategy.reset_unsuitable_count = self.soft_reset_count
 
         # --resume-scene: restore the prior run's scene in the first episode.
@@ -567,6 +473,10 @@ class CronosRunner:
             if not (args.resume_from or args.vla_load_path) or args.resume_episode <= 0:
                 raise ValueError("--resume-scene needs a checkpoint with training_state.pt "
                                  "(--resume-from .../episode_XXXX)")
+            if args.enable_backward:
+                print("[WARN] --resume-scene with LSR: the interrupted run's position in "
+                      "the forward / reset alternation is not restored; the first "
+                      "segment runs a forward task.")
             self._resume_scene_pending = True
 
         if args.record_video:
@@ -576,22 +486,16 @@ class CronosRunner:
         """Map each env to a block id, once per scope, fixed for the whole run.
 
         The scheduler lays every YAML group's envs out contiguously and, with
-        `fan_out=True`, splits each group into one sub-block per unique task
-        (`envs/scheduler.py:297-311`). Config validation V22/V23 guarantees the
-        split is even, so the three nested levels are:
+        `fan_out=True`, splits each group evenly into one sub-block per unique task:
 
-            batch block     ->  all envs (a single block)
+            batch block     ->  all envs
             scene block g   ->  envs [starts[g], starts[g+1])
             task block g,t  ->  envs [starts[g] + t*sub, starts[g] + (t+1)*sub)
                                 sub = groups[g].num_envs // len(task_pool)
 
-        Block membership is fixed for the run; what rotates each segment is
-        WHICH task a given sub-block runs (`_fan_out_offsets`). That is why the
-        buffer-side key combines the block id with the segment index — see
-        `_grpo_group_ids`.
-
-        With `fan_out=False`, or a single-task group, the task block degenerates
-        to the scene block (all the group's envs share one task anyway).
+        Which task a sub-block runs rotates every segment, so the buffer-side key
+        combines the block id with the segment index (`_grpo_group_ids`). With
+        `fan_out=False`, or a single-task group, the task block is the scene block.
 
         Sets `self._grpo_blocks`: {scope: (per-env id array, block count)}.
         """
@@ -606,8 +510,7 @@ class CronosRunner:
                 sub = gs.num_envs // n_tasks
                 for t in range(n_tasks):
                     task_blocks.extend([n_task + t] * sub)
-                # Remainder envs (only reachable if V23 was bypassed) join the
-                # last block rather than forming a ragged one.
+                # Remainder envs join the last block.
                 remainder = gs.num_envs - sub * n_tasks
                 if remainder > 0:
                     task_blocks.extend([n_task + n_tasks - 1] * remainder)
@@ -617,13 +520,12 @@ class CronosRunner:
                 n_task += 1
 
         ne = self.args.num_envs
-        # Pad any env not covered by a group into a final catch-all block.
+        # Envs not covered by a group go to a final catch-all block.
         for blocks, n in ((scene_blocks, n_scene), (task_blocks, n_task)):
             if len(blocks) < ne:
                 blocks.extend([n] * (ne - len(blocks)))
 
-        # Block count is read back off the array so the catch-all pad block, if
-        # one was needed, is counted exactly once.
+        # Block counts are read off the arrays, so a catch-all block counts once.
         self._grpo_blocks = {"batch": (np.zeros(ne, dtype=np.int64), 1)}
         for scope, blocks in (("scene", scene_blocks), ("task", task_blocks)):
             arr = np.asarray(blocks[:ne], dtype=np.int64)
@@ -642,9 +544,8 @@ class CronosRunner:
               f"sizes={sizes.tolist()}, std_scope={self.args.grpo_std_scope}")
         smallest = int(sizes.min())
         if smallest < 8:
-            # A group whose rewards all come out identical contributes zero
-            # gradient, and that gets rapidly more likely as the group shrinks.
-            # `grpo_adv_zero_frac` in wandb measures the real rate.
+            # A group whose rewards are all identical contributes no gradient, which
+            # gets more likely as the group shrinks (`grpo_adv_zero_frac` in wandb).
             print(f"[WARN] smallest GRPO group has {smallest} envs. With few envs "
                   f"per group the reward spread is often zero, which makes the "
                   f"whole group's advantage zero — watch `grpo_adv_zero_frac`. "
@@ -659,22 +560,11 @@ class CronosRunner:
     def _grpo_group_ids(self, n_slots):
         """Per-slot group id for `buffer.compute_grpo_returns`.
 
-        Buffer slot `k` is segment `k // num_envs`, env `k % num_envs`. All three
-        scopes key on **(segment, block)**, never on block alone:
-
-        - `task` must, because `TaskScheduler.update_index` rotates
-          `_fan_out_offsets` every segment, so the same sub-block runs a
-          different task in the next segment and pooling across segments would
-          compare unlike tasks.
-        - `scene` does not strictly have to — a scene block runs the same *set*
-          of tasks every segment — but does anyway, for consistency and because
-          segment N+1 starts from segment N's end state under non-episodic
-          continuity, so the two are not drawn from the same state distribution.
-        - `batch` is one block, so its group is the segment itself: `num_envs`
-          trajectories. That is exactly what AutoRL normalizes over — its
-          `train_grpo` runs on a buffer holding a single segment — so pooling
-          the whole `ppo_update_len` window instead would silently change the
-          statistic.
+        Buffer slot `k` is segment `k // num_envs`, env `k % num_envs`. Every scope
+        keys on (segment, block): a task sub-block runs a different task in the
+        next segment, and under non-episodic training consecutive segments do not
+        start from the same state distribution. `batch` is one block, so its group
+        is the segment's `num_envs` trajectories.
         """
         env_block, n_blocks = self._grpo_blocks[self.args.grpo_group_scope]
         ne = self.args.num_envs
@@ -682,11 +572,8 @@ class CronosRunner:
         return (idx // ne) * n_blocks + env_block[idx % ne]
 
     def _dump_run_config(self):
-        """M1: write glob_dir/run_config.{json,yaml} before any SAPIEN
-        init. Contents: resolved Args + seed + start_time + git_rev (best-
-        effort) + cronos_version. The snapshot lands *before* the policy/env
-        are constructed, so even a crash during env init leaves a diff-able
-        record of exactly what the user attempted."""
+        """Write glob_dir/run_config.{json,yaml}: resolved Args, seed, start time,
+        git revision (best effort) and cronos_version."""
         cfg = dict(self.args.__dict__)
         cfg["start_time"] = datetime.datetime.utcnow().isoformat() + "Z"
         cfg["cronos_version"] = CRONOS_VERSION
@@ -700,15 +587,12 @@ class CronosRunner:
         except Exception:
             cfg["git_rev"] = None
 
-        # Snapshot the experiment config itself: run_config only records its path,
-        # and the file can be edited after training. Standalone eval reads this
-        # copy (evaluation/provenance.py) so it rebuilds the environment the
-        # checkpoint was trained in.
+        # Snapshot the experiment config: run_config only records its path, and the
+        # file can change after training. Standalone eval reads this copy.
         if self.args.config_path and Path(self.args.config_path).exists():
             import shutil as _shutil
             _shutil.copy2(self.args.config_path, self.glob_dir / "experiment_config.yaml")
 
-        # Coerce anything non-JSON-native (Path, etc.) via default=str.
         (self.glob_dir / "run_config.json").write_text(
             json.dumps(cfg, indent=2, default=str, sort_keys=False) + "\n"
         )
@@ -718,12 +602,12 @@ class CronosRunner:
                 yaml.safe_dump(cfg, sort_keys=False)
             )
         except Exception:
-            # yaml is a soft dep — the .json file is the authoritative snapshot.
+            # yaml is optional; the .json file is authoritative.
             pass
 
     def _append_config_history(self, event: str, episode: int = 0,
                                 prev_config: dict = None, reason: str = ""):
-        """M5: Append an entry to config_history.jsonl.
+        """Append an entry to config_history.jsonl.
 
         Args:
             event: "initial" or "resume"
@@ -741,7 +625,6 @@ class CronosRunner:
         }
 
         current_cfg = dict(self.args.__dict__)
-        # Coerce non-serializable values
         for k, v in current_cfg.items():
             if isinstance(v, Path):
                 current_cfg[k] = str(v)
@@ -749,7 +632,6 @@ class CronosRunner:
         if event == "initial":
             entry["config"] = current_cfg
         elif event == "resume" and prev_config is not None:
-            # Compute diff: keys where values changed
             diff = {}
             all_keys = set(current_cfg.keys()) | set(prev_config.keys())
             for k in all_keys:
@@ -814,7 +696,7 @@ class CronosRunner:
         return obj_map, recep_map
 
     def _restore_training_state(self, load_path):
-        """Restores training progress from checkpoint (backward-compatible with old checkpoints)."""
+        """Restore training progress from a checkpoint."""
         state_path = Path(load_path) / "training_state.pt"
         if not state_path.exists():
             return
@@ -824,8 +706,8 @@ class CronosRunner:
             self.iteration = self.args.resume_episode
             self.hard_reset_count = state.get("hard_reset_count", 0)
             self.soft_reset_count = state.get("soft_reset_count", 0)
-            # total_steps from checkpoint (correct even if episode_len changes between runs).
-            # Fallback: recompute from resume_episode × current episode_len (old checkpoints).
+            # total_steps from the checkpoint; a checkpoint without it falls back to
+            # resume_episode x the current episode_len.
             self.prior_total_steps = state.get(
                 "total_steps",
                 self.args.resume_episode * self.args.episode_len * self.args.num_envs
@@ -841,10 +723,12 @@ class CronosRunner:
         Replays that episode's last segment boundary in the training-loop order:
           1. every obj/recep slot back to its recorded `phase=end` pose (the
              state the policy produced, recorded before that boundary's resets);
-          2. HSR on the task that segment ran — the prior run already counted
-             these respawns, so the counter is put back afterwards;
+          2. the task that segment ran is evaluated, which is what the HSR
+             detector reads (the positions as of the segment's last step);
           3. the next task (scheduler cursor restored from the checkpoint);
-          4. EER, if on.
+          4. HSR — the prior run already counted these respawns, so the
+             counter is put back afterwards;
+          5. EER, if on.
         Returns the observation image the first segment starts from.
         """
         import csv as _csv
@@ -915,23 +799,29 @@ class CronosRunner:
         uw.scene._gpu_apply_all()
         uw.scene._gpu_fetch_all()
 
-        # 2. that boundary's HSR, judged on the task the last segment ran
-        n_hsr = 0
+        # 2. the task the last segment ran, evaluated: the HSR detector judges
+        # the positions as of that segment's last step
         if self.args.reset_unsuitable:
             pairs = [TaskScheduler._extract_obj_recep(t) for t in ran_task]
             if any(o is None for o, _ in pairs):
                 raise ValueError(f"--resume-scene: unparsable task in {src}: {ran_task[:4]}")
             self.env.set_task([o for o, _ in pairs], [rc for _, rc in pairs])
-            uw.get_info()                     # evaluate(): detector reads these positions
+            uw.get_info()
+
+        # 3. next task: the loop switches task before that boundary's resets
+        objs, receps = self.scheduler.get_next_tasks()
+        self.env.set_task(objs, receps)
+
+        # 4. that boundary's HSR
+        n_hsr = 0
+        if self.args.reset_unsuitable:
             before = self.env.reset_strategy.reset_unsuitable_count
             self.env.reset_unsuitable_envs(respawn_ids=self._scene_ids(
                 None, "respawn", episode=prior_episode, segment=last_seg))
             n_hsr = self.env.reset_strategy.reset_unsuitable_count - before
             self.env.reset_strategy.reset_unsuitable_count = before
 
-        # 3. next task, 4. EER
-        objs, receps = self.scheduler.get_next_tasks()
-        self.env.set_task(objs, receps)
+        # 5. EER
         obs = self.env.reset_robot() if self.args.reset_robot else self.env.get_obs_image()
         print(f"[RESUME-SCENE] restored {len(per_actor)} actors x envs from {src} "
               f"(episode {prior_episode}, segment {last_seg}, total_steps {rec_steps}); "
@@ -984,17 +874,10 @@ class CronosRunner:
             )
         if (args.reset_mode == "none" and args.reset_unsuitable
                 and not args.enable_backward):
-            # `noep` without LSR. HSR respawns only what its detector flags as
-            # fallen or out of bounds, so an object resting on its TARGET
-            # receptacle is never respawned, and `reset_mode=none` means no
-            # env.reset() ever puts it back either. Nothing in the system
-            # returns a successfully placed object to its initial state, so the
-            # start-state distribution drifts one way: toward tasks that are
-            # already satisfied when the segment opens. `reward_old` is zeroed
-            # at every task switch, so such a segment pays the full +1.0
-            # potential term as soon as the object is grasped, and its
-            # `rollout_success.csv` row reads success=1.0 for a segment in which
-            # the policy did nothing.
+            # `noep` without LSR: HSR respawns only what its detector flags, so an
+            # object resting on its target receptacle is never moved back and start
+            # states drift toward tasks that are already satisfied when a segment
+            # opens. Such a segment scores success=1.0 without the policy acting.
             print("[WARN] reset_mode=none + reset_unsuitable + no LSR (`noep`) — "
                   "HSR never respawns a successfully PLACED object, so start "
                   "states drift toward already-satisfied tasks and both reward "
@@ -1003,14 +886,8 @@ class CronosRunner:
                   "segment is the only mechanism that restores the initial "
                   "condition; see README 'Reset-mode legend'.")
         if args.reset_mode == "none" and not args.reset_unsuitable:
-            # user opts in to non-episodic without HSR
-            # (object respawn). The original constraint was that under
-            # `reset_mode=none` there's no env.reset() to recover envs
-            # whose objects fell off the table or wedged into impossible
-            # poses — `reset_unsuitable=True` was the only safety valve.
-            # Relaxed to a warning so the experimental non-episodic spec is allowed;
-            # stuck envs will accumulate over training and may degrade the
-            # rollout's effective sample diversity. Caller has been told.
+            # Non-episodic without HSR: nothing recovers an env whose objects fell off
+            # the table.
             print("[WARN] reset_mode=none + reset_unsuitable=False — stuck "
                   "envs will not recover via HSR; training may degrade if "
                   "objects accumulate in impossible states.")
@@ -1053,11 +930,7 @@ class CronosRunner:
 
     def _run_standalone_eval(self, single=False):
         """`--eval-single` / `--eval-sequential`: the same evaluator as eval_only.py.
-
-        Every scene of the config is evaluated (the old path broadcast group 0's
-        objects to all envs and crashed on the first task of another group).
-        `--eval-single` forces mode=single over whatever `eval.mode` says.
-        """
+        `--eval-single` forces mode=single over whatever `eval.mode` says."""
         import sys as _sys
         from evaluation.plan import build_plan, build_scenes, checkpoint_progress, resolve_eval_settings
         from evaluation.sequential import SequentialEvaluator
@@ -1118,7 +991,7 @@ class CronosRunner:
         return rng_streams.scene_ids(self.args.seed, n, kind, **fields)
 
     def eval_all_groups(self, iteration, obj_set, prefix="eval", eval_point=None):
-        """M4: Evaluate all groups using per-env rotation.
+        """Evaluate all groups using per-env rotation.
 
         Assignment formula:
             task_for_env_i_at_episode_e = eval_tasks[(i % n_eval_tasks + e) % n_eval_tasks]
@@ -1128,12 +1001,8 @@ class CronosRunner:
         and averaged at the end.
 
         `eval_point` is the number of training episodes completed when this eval
-        runs; it keys the eval layouts (`scene|seed|kind=eval|point|domain|round`).
-        Defaults to `iteration + 1` (the eval after training episode
-        `iteration + 1`); the eval-at-start pass passes its own start episode, so
-        it never shares layouts with the eval that follows the next episode, and
-        a resumed run's at-start eval matches the uninterrupted run's eval at
-        that checkpoint.
+        runs; it keys the eval layouts. Defaults to `iteration + 1`; the
+        eval-at-start pass passes its own start episode.
 
         Returns: list of (g_idx, group_name, task, n_samples, stats_dict) tuples.
         """
@@ -1210,7 +1079,6 @@ class CronosRunner:
                 envs_obj.append(envs_obj[-1])
                 envs_recep.append(envs_recep[-1])
 
-            # Reset env and assign tasks
             obs, _, _ = self.env.reset(
                 obj_set_override=obj_set, skip_scheduler=True,
                 layout_ids=self._scene_ids(obj_set, "eval", point=eval_point,
@@ -1224,7 +1092,6 @@ class CronosRunner:
             if record_this_ep:
                 video_frames = {i: [] for i in range(total_group_envs_count)}
 
-            # Rollout one episode
             env_infos = defaultdict(list)
             for _ in tqdm(range(self.args.segment_len),
                           desc=f"eval {prefix} ep{ep+1}/{num_eps}", leave=False):
@@ -1240,10 +1107,8 @@ class CronosRunner:
 
             # Save eval videos: eval_videos/ep{outer_ep}/{prefix}/eval_ep{ep+1}/env{i}.mp4
             if record_this_ep:
-                # append the final post-step obs so each eval video has
-                # T+1 frames (matches AutoRL `render` and the standalone-eval
-                # `runner.eval`). Otherwise the recorded video ends at the input
-                # to the last action and the natural end-state is missing.
+                # Append the final post-step obs, so each eval video has T+1 frames and
+                # shows the end state.
                 for env_i in range(total_group_envs_count):
                     video_frames[env_i].append(obs[env_i].cpu().numpy().copy())
                 eval_video_dir = (self.glob_dir / "eval_videos"
@@ -1346,8 +1211,8 @@ class CronosRunner:
         return train_results
 
     def run_rollout(self, ppo_log_path=None, episode=0, episode_base_steps=0, episode_base_resets=0):
-        """Executes a non-episodic rollout with instruction switching, partial resets,
-        and mid-rollout PPO training every ppo_update_len steps (matching AutoRL)."""
+        """Run one episode: rollout with task switching and resets at segment
+        boundaries, and a policy update every ppo_update_len steps."""
         self.oom_context = {"phase": "rollout", "episode": episode, "segment": 1}
         self.policy.prep_rollout()
 
@@ -1367,14 +1232,11 @@ class CronosRunner:
                 self._resume_scene_done = True
         self.buffer.warmup(obs, instruct)
 
-        # Start of segment 1 — recorded here because this is AFTER the episode's
-        # `env.reset()` (or, under reset_mode=none, after inheriting the previous
-        # episode's live state). Recording it before the reset would describe the
-        # previous episode, not the state this one begins from.
+        # Start of segment 1, after the episode's `env.reset()` (or, under
+        # reset_mode=none, the state inherited from the previous episode).
         if self._pose_recording_enabled():
             self._record_segment_pose(episode, 0, episode_base_steps, phase="start")
 
-        # Record video for all envs
         self._video_envs = list(range(self.args.num_envs))
         self.video_frames = {i: [] for i in self._video_envs}
 
@@ -1391,30 +1253,17 @@ class CronosRunner:
         steps_since_ppo = 0
         all_train_results = []
 
-        # Track current tasks for logging/naming
         objs, receps = self.scheduler.get_next_tasks()
         self.last_info = {}
         info = {}
 
-        # per-task rollout metrics accumulator. Keyed by
-        # `(obj, recep)` — the task PAIR that was active DURING the
-        # just-completed segment (read BEFORE the scheduler advances, see the
-        # capture point below). The wrapper writes `info["episode"]` only at
-        # truncation (wrapper.py:249-253), which fires exactly at the
-        # `task_len` boundary, so each segment contributes one batch of
-        # per-env values per metric. Logged as `rollout/<task>/{success,
-        # consecutive_grasp, is_src_obj_grasped}` by `train()` after this
-        # rollout returns.
+        # Per-task rollout metrics, keyed by the (obj, recep) pair that was active
+        # during the segment; logged as `rollout/<task>/...` by `train()`.
         self._rollout_per_task = {}        # {(prefix, obj, recep): {metric: [floats]}}
 
-        # Per-env, per-segment rollout record (rollout_success.csv). Same
-        # granularity as eval's per-trial rows, taken at rollout time.
-        #
-        # `reward_sum` is the plain sum of the shaped reward the policy actually
-        # received. Note `RewardShaper` emits a potential *difference*, so this
-        # telescopes to (potential at segment end - potential at segment start)
-        # — it is the PPO training signal, not a conventional return, which is
-        # why the discounted sum is tracked separately below.
+        # Per-env, per-segment record for rollout_success.csv. `reward_sum` is the sum
+        # of the shaped reward (a potential difference), i.e. the training signal; the
+        # discounted sum is tracked separately.
         seg_reward_sum = torch.zeros(self.args.num_envs, device=self.device)
         seg_disc_return = torch.zeros(self.args.num_envs, device=self.device)
         seg_step = 0                        # steps elapsed inside current segment
@@ -1435,63 +1284,44 @@ class CronosRunner:
             env_group = ["default"] * self.args.num_envs
 
         for step_idx in tqdm(range(self.args.episode_len), desc="Rollout", leave=False):
-            # 1. Action Prediction (Vectorized/Micro-batched)
+            # 1. Action
             with torch.no_grad():
                 value, action, logprob = self._get_action(obs, instruct, deterministic=False)
 
-            # 2. Environment Step
+            # 2. Environment step
             next_obs, reward, truncated, info = self.env.step(action)
 
-            # 3. Buffer Storage
+            # 3. Buffer
             self.buffer.insert(next_obs, action, logprob, value, reward, 1.0 - truncated.float())
 
-            # 3b. Per-env reward accumulation for rollout_success.csv. Both sums
-            # run over the same r_t the buffer just stored, so they can be read
-            # against `return_gae` without re-deriving anything.
+            # 3b. Per-env reward sums for rollout_success.csv
             r_flat = reward.reshape(-1).to(seg_reward_sum.dtype)
             seg_reward_sum += r_flat
             seg_disc_return += (self.args.buffer_gamma ** seg_step) * r_flat
             seg_step += 1
 
-            # 4. Video Recording — M1: append POST-step obs only, matching
-            # AutoRL train_ms3_ppo.py:580-581. Recording pre-step `obs` at step 0
-            # of seg N+1 would capture the direct return of reset_unsuitable_envs/
-            # reset_robot, whose camera buffer is stale relative to the masked
-            # set_pose. By using next_obs (post-env.step), every recorded frame
-            # is at least one physics tick past any reset, so the camera buffer
-            # is always refreshed. T frames per training segment.
+            # 4. Video: the post-step obs, so every frame is at least one physics
+            # step past any reset (the camera buffer is stale right after one).
             if self.args.record_video:
                 for i in self._video_envs:
                     self.video_frames[i].append(next_obs[i].cpu().numpy().copy())
 
-            # 5. Segment & Task Switching Logic
+            # 5. Segment boundary
             if (step_idx + 1) % self.args.task_len == 0:
                 self.oom_context["segment"] = (step_idx + 1) // self.args.task_len + 1
-                # capture per-task rollout outcomes BEFORE the
-                # scheduler advances. `info["episode"]` is populated by the
-                # wrapper at truncation (`wrapper.py:249-253`), which fires at
-                # this exact `task_len` boundary. Attributing to `(objs[i],
-                # receps[i])` here — the still-current pair for the env that
-                # just completed — preserves the task→outcome mapping; doing
-                # it AFTER `scheduler.get_next_tasks()` advances mislabels
-                # every segment's metrics by one task.
+                # Per-task outcomes, read before the scheduler advances:
+                # `info["episode"]` is filled at this boundary and belongs to the
+                # pair that just ran.
                 ep_info = info.get("episode", {}) if isinstance(info, dict) else {}
-                # Per-env goal mode for this just-completed segment. Read once
-                # here so the CSV `direction` column and the per-task metric
-                # bucketing below agree on what each env was actually doing.
+                # Goal mode of the segment that just ended, per env.
                 seg_modes = self.env.reward_shaper.mode.reshape(-1).tolist()
                 if ep_info:
                     for env_i in range(self.args.num_envs):
                         if env_i >= len(objs) or env_i >= len(receps):
                             continue
-                        # Reset segments are bucketed separately. The env's
-                        # `success` predicate is the forward one for the pair
-                        # currently targeted, so mixing a reset segment into
-                        # `rollout/<task>/success` corrupts it in both
-                        # directions: a to-table segment always scores 0 for the
-                        # forward pair, and a to-receptacle segment scores a
-                        # genuine placement against a task the forward policy
-                        # was never asked to do.
+                        # Reset segments are bucketed separately: the env scores
+                        # `success` against the pair it currently targets, which is
+                        # not the forward task.
                         prefix = "rollout" if seg_modes[env_i] == 0 else "rollout_reset"
                         key = (prefix, objs[env_i], receps[env_i])
                         slot = self._rollout_per_task.setdefault(
@@ -1502,11 +1332,8 @@ class CronosRunner:
                             if vals is not None and env_i < len(vals):
                                 slot[metric].append(float(vals[env_i]))
 
-                # per-env row for rollout_success.csv, captured at the same
-                # point and from the same `ep_info` as the per-task aggregate
-                # above — so `success` here is the segment-terminal value, the
-                # identical definition eval reports. `return_gae` is left unset;
-                # `_run_ppo_update` backfills it once GAE runs for this segment.
+                # Per-env row for rollout_success.csv: `success` is the segment-final
+                # value, as in eval. `return_gae` is backfilled by `_run_ppo_update`.
                 seg_total_steps = episode_base_steps + (step_idx + 1) * self.args.num_envs
                 r_sum = seg_reward_sum.tolist()
                 d_ret = seg_disc_return.tolist()
@@ -1523,28 +1350,18 @@ class CronosRunner:
                         "episode": episode,
                         "segment": segment_id + 1,
                         "total_steps": seg_total_steps,
-                        # Live total, not base+delta: `soft_reset_count` is
-                        # already cumulative across the run, so adding the
-                        # episode base would count prior soft resets twice.
+                        # `soft_reset_count` is already cumulative across the run.
                         "total_resets": self.hard_reset_count + self.soft_reset_count,
                         "env_idx": env_i,
                         "group": env_group[env_i] if env_i < len(env_group) else "default",
                         "task": f"put {obj_i} on {rec_i}",
                         "obj": obj_i,
                         "recep": rec_i,
-                        # In LSR / noep the policy alternates forward and reset
-                        # goals. `success` is evaluated against whatever pair the
-                        # env is currently targeting, which differs per goal:
-                        #   forward         — the scheduler's pair; success means
-                        #                     the task was completed.
-                        #   backward        — "put X on table"; the env still
-                        #                     scores the FORWARD pair, so this is
-                        #                     0 by construction.
-                        #   backward_recep  — the pair was swapped to another
-                        #                     receptacle, so success means the
-                        #                     object reached THAT receptacle.
-                        # Filter `direction == 'forward'` for a task-success
-                        # curve comparable to eval.
+                        # `success` is scored against the pair the env currently targets:
+                        #   forward         the scheduled task
+                        #   backward        "put X on table": scored on the forward pair, so 0
+                        #   backward_recep  the object reached the other receptacle
+                        # Filter `direction == 'forward'` for a curve comparable to eval.
                         "direction": _DIRECTION_LABEL.get(
                             seg_modes[env_i] if env_i < len(seg_modes) else 0, "forward"),
                         "success": _metric("success", env_i),
@@ -1560,44 +1377,33 @@ class CronosRunner:
                 seg_disc_return.zero_()
                 seg_step = 0
 
-                # save the just-completed segment (T post-step frames)
-                # BEFORE any reset runs. The reset+_settle then executes in
-                # physics but contributes no recorded frame — the next segment's
-                # first frame will be one env.step past the reset, with a
-                # refreshed camera buffer.
+                # Save the segment's frames before any reset runs.
                 if self.args.record_video:
                     self.save_video_segment(iteration=self.iteration, segment_id=segment_id)
 
-                # phase="end": the full pose state BEFORE the HSR/LSR reset of
-                # this boundary overwrites it, so the coordinates are the steady
-                # state the policy produced rather than a post-respawn placement.
-                # The matching phase="start" record is taken after the resets,
-                # further down.
+                # phase="end": the state the policy produced, before this boundary's resets.
                 if self._pose_recording_enabled():
                     self._record_segment_pose(episode, segment_id, seg_total_steps,
                                               phase="end")
 
                 segment_id += 1
 
-                # End current buffer segment
                 instruct_next = self.env.get_language_instructions()  # still old task
                 with torch.no_grad():
                     next_value, _, _ = self._get_action(next_obs, instruct_next, deterministic=False)
                 self.buffer.end_segment(next_value)
                 steps_since_ppo += self.args.task_len
 
-                # 6. Mid-rollout PPO update (matching AutoRL's training_interval)
+                # 6. Policy update every ppo_update_len steps
                 if steps_since_ppo >= self.args.ppo_update_len and step_idx > 0:
                     results = self._run_ppo_update(ppo_log_path)
                     all_train_results.extend(results)
                     steps_since_ppo = 0
 
-                # Task Switching (AutoRL Continual Learning Logic)
+                # Task switching
                 if self.args.enable_backward and forward_count >= self.args.backward_interval:
-                    # Perturbation: the reset goal is chosen per env — "put X on
-                    # table", or "put X on <a different receptacle>". The latter
-                    # re-targets the env, so `receps` is rebound to what
-                    # actually ran and the CSV/metric attribution stays honest.
+                    # Perturbation: the reset goal is chosen per env; `receps` is
+                    # rebound to what actually runs.
                     objs, receps = self.env.set_backward_goals(
                         objs, receps,
                         goal=self.args.backward_goal,
@@ -1612,10 +1418,8 @@ class CronosRunner:
                     self.env.set_task(objs, receps)
                     forward_count += 1
 
-                # Resets for non-episodic continuity. M3 (HSR Bug 1):
-                # two independent ifs, matching AutoRL train_ms3_ppo.py:637-643.
-                # HSR (object respawn) and LSR (robot reset) are now truly
-                # orthogonal; HSR-only no longer silently also resets the robot.
+                # Resets at the boundary. HSR (object respawn) and EER (robot reset)
+                # are independent.
                 if self.args.reset_unsuitable:
                     next_obs = self.env.reset_unsuitable_envs(respawn_ids=self._scene_ids(
                         None, "respawn", episode=episode,
@@ -1625,27 +1429,16 @@ class CronosRunner:
                 if self.args.reset_robot:
                     next_obs = self.env.reset_robot()
                 else:
-                    # EER off. `reset_robot()` is the ONLY thing that zeroes
-                    # `_elapsed_steps` on the training path, and `truncated`
-                    # feeds the buffer's masks — left at the time limit the env
-                    # reports truncated on every step, masks go to 0, and GAE
-                    # degenerates to `returns = reward` with no bootstrapping.
-                    # `begin_segment()` reopens the accounting window without
-                    # touching the robot, which is the whole point of turning
-                    # EER off.
+                    # EER off: `reset_robot()` is what restarts the env's step counter,
+                    # and `truncated` feeds the buffer's masks. `begin_segment()`
+                    # restarts the counter without moving the robot.
                     self.env.begin_segment()
 
-                # phase="start": the state the NEXT segment begins from — after
-                # HSR's respawn and after EER's `reset_robot()`, whose
-                # `_settle(0.5)` also nudges objects. This is the initial-state
-                # distribution the forward policy actually faces, so it is what
-                # a perturbation (`--backward-goal`) is meant to widen. Guarded
-                # like `buffer.warmup` below: no next segment, no start record.
+                # phase="start": the state the next segment begins from, after the resets.
                 if self._pose_recording_enabled() and step_idx + 1 < self.args.episode_len:
                     self._record_segment_pose(episode, segment_id, seg_total_steps,
                                               phase="start")
 
-                # Prepare for NEW segment instructions
                 instruct = self.env.get_language_instructions()
                 if self.yaml_config and self.yaml_config.groups:
                     from envs.config import get_group_starts
@@ -1657,7 +1450,6 @@ class CronosRunner:
                 group_instrs = [instruct[g_starts[g]] for g in range(n_yaml_groups)]
                 print(f"Step {step_idx + 1}: switch instruction to  {' '.join(group_instrs)}")
 
-                # GPU Memory Management
                 gc.collect()
                 torch.cuda.empty_cache()
 
@@ -1681,17 +1473,17 @@ class CronosRunner:
         start_episode = self.args.resume_episode
         end_episode = start_episode + self.args.max_episodes
 
-        # All stopping conditions are RELATIVE (per-run budget).
-        # Convert to absolute ceilings by adding the checkpoint's prior totals.
-        # prior_total_steps is loaded from checkpoint (survives episode_len changes);
-        # falls back to recomputing if no checkpoint was loaded.
+        # Stopping conditions are per-run budgets; adding the checkpoint's totals
+        # gives absolute ceilings.
         prior_steps = getattr(self, 'prior_total_steps',
                               start_episode * self.args.episode_len * self.args.num_envs)
         prior_resets = self.hard_reset_count + self.soft_reset_count
 
-        # max_steps: 0 = derive from max_episodes (default)
+        # max_steps: 0 = derive from max_episodes (default). Counted from the
+        # checkpoint's total, which may come from runs with another episode_len.
         if self.args.max_steps <= 0:
-            abs_max_steps = end_episode * self.args.episode_len * self.args.num_envs
+            abs_max_steps = prior_steps + (self.args.max_episodes * self.args.episode_len
+                                           * self.args.num_envs)
         else:
             abs_max_steps = prior_steps + self.args.max_steps
 
@@ -1752,8 +1544,7 @@ class CronosRunner:
 
             # 1. Collect Experience + Mid-rollout PPO
             ppo_log_path = str(self.glob_dir / self.args.ppo_log)
-            # total_steps = prior (from checkpoint) + steps generated in THIS run.
-            # This is correct even when episode_len changes between runs.
+            # total_steps = the checkpoint's total + the steps of this run.
             episodes_this_run = iteration - start_episode
             total_steps = prior_steps + (episodes_this_run + 1) * self.args.episode_len * self.args.num_envs
             episode_base_steps = prior_steps + episodes_this_run * self.args.episode_len * self.args.num_envs
@@ -1782,14 +1573,7 @@ class CronosRunner:
                 total_resets=total_resets,
             )
 
-            # 3. Logging (dual-axis: both episode and total_steps).
-            # aggregate the update's minibatch list instead of
-            # logging `train_results[-1]` (the last minibatch only, dominated
-            # by post-step drift). `_run_ppo_update` rebuilds `train_results`
-            # per update, so the list is exactly this episode's minibatches.
-            # `g2_logp_gap` is read from `train_results[0]` (the first
-            # minibatch — rollout θ unchanged, gap ≈ 0; persistent non-zero
-            # is a wiring bug — see `training/ppo.aggregate_train_results`).
+            # 3. Logging: the update's minibatches, aggregated.
             if train_results:
                 agg = aggregate_train_results(train_results)
                 log_payload = {
@@ -1798,17 +1582,9 @@ class CronosRunner:
                     "total_steps": total_steps,
                     "total_resets": total_resets,
                 }
-                # per-task rollout metrics, attributed at segment
-                # boundary BEFORE the scheduler advanced (`run_rollout`
-                # capture). Each (obj, recep) pair gets one wandb scalar per
-                # metric per episode, averaged across all envs that ran that
-                # pair this episode. Keys: `rollout/<obj>_<recep>/{success,
-                # consecutive_grasp, is_src_obj_grasped}` — slashes in the
-                # task pair are replaced with `_` to keep wandb's panel tree
-                # readable.
-                # Forward segments keep the historical `rollout/` namespace
-                # unchanged. LSR reset segments go to `rollout_reset/` instead of
-                # contaminating it — see the bucketing comment in `run_rollout`.
+                # Per-task rollout metrics: one scalar per (obj, recep) pair and metric,
+                # averaged over the envs that ran the pair this episode. Forward
+                # segments log under `rollout/`, LSR reset segments under `rollout_reset/`.
                 for (prefix, obj, recep), metrics in (self._rollout_per_task or {}).items():
                     task_slug = f"{obj}_{recep}".replace(" ", "_").replace("/", "_")
                     for metric_name, vals in metrics.items():
@@ -1829,9 +1605,8 @@ class CronosRunner:
                            or should_stop)
 
             if should_eval:
-                # per-env rotation eval — each env rotates through
-                # eval tasks across num_eval_episode episodes.
-                # Formula: eval_tasks[(i % n_eval_tasks + ep) % n_eval_tasks]
+                # Per-env rotation eval: each env rotates through the eval tasks,
+                # eval_tasks[(i % n_eval_tasks + ep) % n_eval_tasks].
                 eval_log = {"episode": episode, "total_steps": total_steps, "total_resets": total_resets}
                 report_header = (
                     f"{'=' * 50}\n"
@@ -1839,12 +1614,8 @@ class CronosRunner:
                     f"{'=' * 50}\n"
                 )
 
-                # in non-episodic mode, eval's env.reset would re-randomize
-                # object poses / robot pose and break training continuity. Snapshot
-                # the live scene state and restore it after eval. Skipped for
-                # `reset_mode=per_episode` (next iteration's env.reset would clobber
-                # the live state anyway) and skipped on the very first iteration
-                # (no `_no_reset_obs` yet → no continuity to preserve).
+                # Non-episodic: eval's env.reset would re-randomise the scene, so
+                # snapshot the live state and restore it after eval.
                 saved_env_state = None
                 if (self.args.reset_mode == "none"
                         and hasattr(self, '_no_reset_obs')):
@@ -1874,11 +1645,9 @@ class CronosRunner:
                         results.append((task, stats))
                     return results
 
-                # In-domain eval
                 in_domain_results = _run_eval_pass(self.args.obj_set, "in_domain", "in_domain")
                 eval_log.update(self.recorder.build_wandb_eval_panel("in_domain"))
 
-                # Out-of-domain eval
                 ood_results = _run_eval_pass("rand_ood", "out_of_domain", "out_of_domain")
                 eval_log.update(self.recorder.build_wandb_eval_panel("out_of_domain"))
 
@@ -1886,22 +1655,14 @@ class CronosRunner:
                 self._write_eval_report(report_header + "\nIn-Domain Evaluation:\n", in_domain_results)
                 self._write_eval_report("Out-of-Domain Evaluation:\n", ood_results)
 
-                # Trends dashboard refresh (per-eval): regenerate the
-                # 4-panel `trends.png` in the run's glob dir after each eval
-                # point so a browser hitting the wandb run dir sees the live
-                # success/grasp curves + PPO health (approx_kl, clip_fraction,
-                # value explained_var) without leaving wandb. Errors are
-                # swallowed — the dashboard is a convenience, not load-
-                # bearing (the McNemar gate reads `eval_success.csv` directly).
+                # Refresh the trends dashboard (tools/plot_run_trends.py); a failure is not fatal.
                 try:
                     self._refresh_trends_image()
                 except Exception as e:
                     print(f"[trends] refresh failed (non-fatal): {type(e).__name__}: {e}")
 
-                # restore training scene state if we snapshotted above.
-                # set_env_state restores poses but not the env's per-env task
-                # tensors, so re-apply the current training task via set_task,
-                # then refresh the cached obs that the next rollout will read.
+                # Restore the training scene. set_env_state restores poses but not the
+                # per-env task tensors, so re-apply the current task and refresh the obs.
                 if saved_env_state is not None:
                     self.env.set_env_state(saved_env_state)
                     objs, receps = self.scheduler.get_next_tasks()
@@ -1909,7 +1670,8 @@ class CronosRunner:
                     self._no_reset_obs = self.env.get_obs_image()
 
             # 6. Checkpoint (includes training progress for resume)
-            if (iteration + 1) % self.args.vla_checkpoint_interval == 0 or should_stop:
+            if ((iteration + 1) % self.args.vla_checkpoint_interval == 0 or should_stop
+                    or iteration == end_episode - 1):
                 ckpt_path = self.glob_dir / f"episode_{episode:04d}"
                 self.policy.save(ckpt_path, extra_state={
                     "resume_episode": episode,
@@ -1950,45 +1712,23 @@ class CronosRunner:
         return bool(self.args.record_segment_pose or self.args.record_end_of_segment_xyz)
 
     def _record_segment_pose(self, episode, segment_id, total_steps, phase="end"):
-        """Append the full scene pose state to glob/segment_pose.csv.
+        """Append the scene pose state to glob/segment_pose.csv.
 
-        One row per (env, actor) at the end of every segment, where "actor"
-        covers **every** object slot and **every** receptacle slot plus the
-        gripper — not just the pair the current task happens to select. Pose is
-        the full `pq`: position xyz + quaternion wxyz.
+        One row per (env, actor): every object slot, every receptacle slot and the
+        gripper, with position xyz + quaternion wxyz.
 
-        This supersedes the earlier `end_of_segment_xyz.csv`, which recorded only
-        the task-selected pair and only xyz. That one existed to anchor
-        `workspace_aabb` bounds from observed steady-state positions (and as a
-        reference for the non-episodic restore path); this one is a general
-        record of where everything ended up, so orientation and the untouched
-        distractor objects are both needed.
+        `phase` is the side of the boundary the row describes:
 
-        `phase` says which side of the boundary this row describes, and is
-        written into the `phase` column. A segment boundary is not one instant:
+            phase="end"    before this boundary's resets: the state the policy
+                           produced.
+            phase="start"  after them (HSR respawn, EER, and at an episode boundary
+                           the full `env.reset()`): the state the next segment
+                           begins from.
 
-            phase="end"    called BEFORE this boundary's resets, so the
-                           coordinates are the steady state the policy actually
-                           produced rather than a post-respawn position.
-            phase="start"  called AFTER them — after HSR's respawn and after
-                           EER's `reset_robot()`, whose `_settle(0.5)` also
-                           nudges objects, and at an episode boundary after the
-                           full `env.reset()`. This is the initial-state
-                           distribution the next segment begins from.
-
-        Under `--reset-unsuitable` / `--reset-robot` (the latter on by default in
-        every reset mode) the two differ for the gripper always and for objects
-        often, so they are not interchangeable. `--segment-pose-phase` selects
-        which are written; the default writes both.
-
-        `episode` already arrives 1-based from `train()` (`iteration + 1`) while
-        `segment_id` is 0-based; only the latter is incremented here. The old
-        `end_of_segment_xyz.csv` incremented both and so labelled every row one
-        episode ahead of the matching `train_videos/rollout_epX_segY` directory.
-
-        Hidden slots (a group declaring fewer objects than the batch-wide N)
-        write NaN, so every segment contributes a fixed row count and the file
-        pivots cleanly.
+        `--segment-pose-phase` selects which are written; the default writes both.
+        `episode` arrives 1-based; `segment_id` arrives 0-based and is written
+        1-based. Hidden slots (a group declaring fewer objects than the batch-wide
+        N) write NaN, so every segment contributes the same number of rows.
         """
         want = self.args.segment_pose_phase
         if want != "both" and phase != want:
@@ -1996,11 +1736,8 @@ class CronosRunner:
 
         unwrapped = self.env.env.unwrapped
         if not hasattr(unwrapped, "get_all_slot_poses"):
-            # The predecessor read `get_obj_pos()`, which lives on the base env,
-            # so this flag used to work anywhere. Per-slot coverage is built on
-            # `_all_carrot_ids` / `_all_plate_ids` and narrows that to the NxM
-            # family. Fail loudly at the first segment boundary rather than
-            # letting a run that was explicitly asked to record produce nothing.
+            # Per-slot coverage needs `_all_carrot_ids` / `_all_plate_ids`; fail at the
+            # first boundary rather than record nothing.
             raise AttributeError(
                 f"--record-segment-pose requires an env exposing "
                 f"get_all_slot_poses() (GenericNxMPickPlace and subclasses, "
@@ -2018,52 +1755,31 @@ class CronosRunner:
         )
 
     def _refresh_trends_image(self):
-        """re-render the trends dashboards after each
-        eval point.
+        """Re-render the trends dashboards after an eval point.
 
-        Writes TWO images:
-          1. `trends.png`           — 4-panel overview (task perf + Policy
-                                       drift / LoRA trust region / Value-head
-                                       explained_var).
-          2. `trends_per_task.png`  — per-(obj, recep) breakdown of the
-                                       task-performance panel: one sub-panel
-                                       per task with the same rollout +
-                                       eval ID/OOD lines.
-
-        Both go to `<glob_dir>/...` (live, browsable from wandb) and to
-        `reports/figures/<date>_<phase>-{trends,trends-per_task}.png` (the
-        report-fig convention). Failures are swallowed at the caller — the
-        dashboard is convenience, not load-bearing (the McNemar gate reads
-        `eval_success.csv` directly).
+        Writes `trends.png` (task performance, policy drift, value-head explained
+        variance) and `trends_per_task.png` (one panel per task) to the run's glob
+        dir and to `<repo>/reports/figures/<date>_<ALG>-trends*.png`.
         """
         cronos_root = Path(__file__).resolve().parent           # <repo>/CRONOS
         sys.path.insert(0, str(cronos_root))
         from tools.plot_run_trends import render as _render_trends
         from tools.plot_run_trends import render_per_task as _render_trends_per_task
 
-        # Total episodes the user launched — for the title's "live @ ep<N>/<total>".
+        # Total episodes launched, for the title's "live @ ep<N>/<total>".
         max_eps = self.args.resume_episode + self.args.max_episodes
-        # Out path matches the report convention `<date>_<phase>-<slug>.png`.
-        # The phase tag is derived from `args.name`: `P5_*` → P5, `P6_*` → P6.
-        phase = "P5" if "P5" in self.args.name.upper() else (
-            "P6" if "P6" in self.args.name.upper() else "PPO"
-        )
+        tag = self.args.alg_name.upper()
         date = datetime.datetime.utcnow().strftime("%Y-%m-%d")
-        report_figs = (cronos_root.parent.parent / "reports" / "figures").resolve()
-        out_path = report_figs / f"{date}_{phase}-trends.png"
-        out_path_pt = report_figs / f"{date}_{phase}-trends-per_task.png"
+        report_figs = (cronos_root.parent / "reports" / "figures").resolve()
+        out_path = report_figs / f"{date}_{tag}-trends.png"
+        out_path_pt = report_figs / f"{date}_{tag}-trends-per_task.png"
 
         wandb_entity = os.environ.get("WANDB_ENTITY", wandb.run.entity if wandb.run else None)
         wandb_project = os.environ.get("WANDB_PROJECT", wandb.run.project if wandb.run else None)
         run_id = wandb.run.id if wandb.run else None
 
-        # Resume support: if this training was started via --resume-from
-        # the resume ckpt's glob dir is two levels up from the ckpt path
-        # (`.../<glob>/episode_<N>` → `<glob>` is the prior wandb run's
-        # glob). Pull the prior wandb run id from `run_config.yaml` /
-        # `.json` written by the prior runner so the trends image chains
-        # both runs' wandb histories (per-task rollout series, train
-        # scalars) AND merges both `eval_success.csv` files.
+        # Resumed run: chain the prior wandb run and its eval_success.csv, so the
+        # dashboard covers the whole training.
         extra_run_ids = []
         extra_eval_csvs = []
         resume_from = getattr(self.args, "resume_from", "")
@@ -2072,7 +1788,6 @@ class CronosRunner:
             prior_eval_csv = prior_glob / "eval_success.csv"
             if prior_eval_csv.exists():
                 extra_eval_csvs.append(str(prior_eval_csv))
-            # Prior wandb run id: glob's parent's dir name = `run-<ts>-<id>`.
             prior_run_dir = prior_glob.parent           # `.../wandb/run-<ts>-<id>`
             try:
                 prior_run_id = prior_run_dir.name.split("-")[-1]

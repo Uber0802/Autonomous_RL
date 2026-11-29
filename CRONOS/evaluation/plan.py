@@ -84,9 +84,8 @@ def domain_obj_set(domain: str, run_obj_set: str) -> str:
     return DOMAIN_OBJ_SET.get(domain, run_obj_set)
 MAX_ROUNDS_PER_SET_FOR_ALL = 24   # rounds: all refuses when a pose set is longer than this
 
-# Keys that existed in earlier drafts of the `eval:` block. Rejected with a pointer
-# instead of "unknown key", because a config written against them would silently
-# run a different design otherwise.
+# Keys of earlier versions of the `eval:` block, rejected with a pointer to
+# their replacement instead of "unknown key".
 REMOVED_KEYS = {
     "num_sequences": "use `rounds` (e.g. rounds: 0-5)",
     "include_training_sequence": "use `rounds` (training rounds are the multiples of the rounds per pose set)",
@@ -226,8 +225,8 @@ def resolve_eval_settings(args, yaml_eval: Optional[dict], argv: Sequence[str]) 
     """Merge CLI args, the YAML `eval:` block and defaults into `EvalSettings`.
 
     `args` is any namespace carrying the CLI field names of `EVAL_SETTING_SPEC`.
-    The legacy `eval_ood` flag still works: given explicitly and without
-    `--eval-domains`, it selects `in_domain` alone or both domains.
+    `eval_ood` (`--no-eval-ood`), given explicitly and without `--eval-domains`,
+    selects `in_domain` alone or both domains.
     """
     yaml_eval = dict(yaml_eval or {})
     removed = {k: v for k, v in REMOVED_KEYS.items() if k in yaml_eval}
@@ -815,10 +814,9 @@ def checkpoint_progress(ckpt_dir: str) -> Tuple[int, int, str]:
     """(episode, total_steps, source) for a `.../glob/episode_XXXX` checkpoint.
 
     `episode` comes from the directory name. `total_steps` is
-    episode × episode_len × num_envs from the checkpoint's `run_config.yaml` —
-    the same fallback `main.py::_restore_training_state` uses for old
-    checkpoints; exact unless episode_len changed across a resume chain.
-    Unknown values are 0 and the source says so.
+    episode × episode_len × num_envs from the checkpoint's `run_config.yaml`:
+    exact unless episode_len changed across a resume chain. Unknown values are
+    0 and the source says so.
     """
     if not ckpt_dir:
         return 0, 0, "none"

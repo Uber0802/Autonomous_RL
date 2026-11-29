@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build doc/reb_result.md from the CRONOS_Reb standalone evals (StackCubeBridge-v1).
+"""Build doc/results/stack_cube.md from the CRONOS_Reb standalone evals (StackCubeBridge-v1).
 
-    python tools/reb_results.py            # rewrite doc/reb_result.md
-    python tools/reb_results.py --stdout   # print instead
+    python history/stack_cube_rebuttal/reb_results.py            # rewrite doc/results/stack_cube.md
+    python history/stack_cube_rebuttal/reb_results.py --stdout   # print instead
 
 Reads <EVAL_ROOT>/<color>_<T>_<steps>/wandb/<newest run with trials>/glob/eval_per_trial.csv,
 so partial evals show up with their current n and are marked. Re-run as evals finish.
@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 EVAL_ROOT = Path("/mnt/scratch/AutoRL_Dian/CRONOS_Reb/eval")
-OUT = Path(__file__).resolve().parents[1] / "doc" / "reb_result.md"
+OUT = Path(__file__).resolve().parents[2] / "doc" / "results" / "stack_cube.md"
 SEEDS = (0, 1)                                # eval seeds pooled per cell: eval/<tag>, eval/<tag>_s1
 FULL_N = 128 * len(SEEDS)                     # per (domain, task) when every seed is complete
 
@@ -323,7 +323,7 @@ def build() -> str:
     status = "\n".join(f"| `{tag}` | {cache[tag][1]} |" for tag in tags)
     return f"""# CRONOS_Reb — StackCubeBridge-v1 results
 
-Generated {datetime.now():%Y-%m-%d %H:%M} by `tools/reb_results.py` from the standalone evals
+Generated {datetime.now():%Y-%m-%d %H:%M} by `history/stack_cube_rebuttal/reb_results.py` from the standalone evals
 under `{EVAL_ROOT}`. Re-run the script as more evals finish.
 
 ## Setup

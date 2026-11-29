@@ -30,24 +30,18 @@ Thumbs.db
 CRONOS/cronos_mmap_*/
 CRONOS/wandb/
 CRONOS/*/wandb/
-CRONOS/*.bak
-CRONOS/*_ldd.txt
-CRONOS/bridge_multi.py.bak
-CRONOS/test_checkpoints/
-CRONOS/test_alignment.py
-CRONOS/test_vla_limits.py
+CRONOS/CRONOS-*/
+reports/
 
-# Logs (all runtime outputs)
+# Logs
 *.log
 *.out
 *.tmp
-*_stdout.log
-*_stderr.log
 
 # Jupyter
 .ipynb_checkpoints/
 
-# Model weights (too large for git)
+# Model weights
 *.pt
 *.pth
 *.bin
@@ -59,21 +53,16 @@ CRONOS/test_vla_limits.py
 *.h5
 *.npz
 
-# Videos
+# Videos (the project page's clips are tracked)
 *.mp4
 *.avi
+!cronos_viz/*.mp4
 
 # Submodule artifacts
 openvla/wandb/
 SimplerEnv/wandb/
 ManiSkill/data/
 
-# Internal documentation: changelog, experiment results, bug reports, design
-# notes. Local only; the release documents itself through README.md.
+# Local notes and scratch
 CRONOS/doc/
-# Plotting / statistics tools. Will be released later; ignored until then.
-CRONOS/plotting/
-# Debug scripts, backups, launch queues, per-experiment plot configs with
-# machine-specific paths. Local only, never released.
 CRONOS/history/
-reports/

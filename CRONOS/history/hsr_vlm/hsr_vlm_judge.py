@@ -1,9 +1,9 @@
 """CRONOS — ask a Qwen VLM whether each sweep image needs an HSR reset.
 
-Reads `labels.csv` + `images/` written by `tools/hsr_position_sweep.py` and
+Reads `labels.csv` + `images/` written by `history/hsr_vlm/hsr_position_sweep.py` and
 writes one JSONL line per image with the raw answer, the parsed JSON and the
 latency. The position-based verdicts are NOT shown to the model; they are only
-joined afterwards by `tools/hsr_vlm_metrics.py`.
+joined afterwards by `history/hsr_vlm/hsr_vlm_metrics.py`.
 
 Runs in its own environment (Qwen2.5-VL needs transformers >= 4.49; the CRONOS
 sim envs pin older versions)::
@@ -14,12 +14,12 @@ sim envs pin older versions)::
 
 Usage::
 
-    python tools/hsr_vlm_judge.py --sweep-dir /path/to/sweep \\
+    python history/hsr_vlm/hsr_vlm_judge.py --sweep-dir /path/to/sweep \\
         --model Qwen/Qwen2.5-VL-7B-Instruct --variant task
     # same images, no task text (does the model need to know the target?)
-    python tools/hsr_vlm_judge.py --sweep-dir /path/to/sweep --variant generic
+    python history/hsr_vlm/hsr_vlm_judge.py --sweep-dir /path/to/sweep --variant generic
     # faster on a big GPU
-    python tools/hsr_vlm_judge.py --sweep-dir /path/to/sweep --backend vllm
+    python history/hsr_vlm/hsr_vlm_judge.py --sweep-dir /path/to/sweep --backend vllm
 
 Output: <sweep-dir>/vlm/<model-tag>__<variant>.jsonl. Re-running resumes
 (probe_ids already in the file are skipped).

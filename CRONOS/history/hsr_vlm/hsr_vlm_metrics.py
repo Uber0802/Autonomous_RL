@@ -18,7 +18,7 @@ Ground truths:
 
 Usage::
 
-    python tools/hsr_vlm_metrics.py --sweep-dir /path/to/sweep
+    python history/hsr_vlm/hsr_vlm_metrics.py --sweep-dir /path/to/sweep
 """
 
 from __future__ import annotations

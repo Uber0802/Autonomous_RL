@@ -38,9 +38,7 @@ COVERAGE = "eval_coverage.csv"
 STATUS = "eval_status.json"
 SUCCESS = "eval_success.csv"
 
-# The first ten columns are the pre-existing schema, in the pre-existing order,
-# so `plotting/mcnemar_pair.py` and `plotting/parse_autorl_eval.py` output stay
-# compatible. Everything after `prefix` is new.
+# Column order is part of the file format: append new columns at the end.
 PER_TRIAL_FIELDS: Tuple[str, ...] = (
     "seq_idx", "task_idx", "obj_set", "task", "env_idx",
     "success", "success_chained", "grasp", "obj_grasped", "prefix",
@@ -303,10 +301,9 @@ def _to_numpy(t):
 class SegmentPoseWriter:
     """Formats `get_all_slot_poses()` output into segment-pose CSV rows.
 
-    With no `extra_fields` the output is byte-identical to the writer that used
-    to live inline in `main.py::_record_segment_pose`. Eval passes
-    `EVAL_POSE_EXTRA`, appended after `qz`, so a reader that selects training
-    columns by name reads both files the same way.
+    With no `extra_fields` the rows are the training `segment_pose.csv` rows.
+    Eval passes `EVAL_POSE_EXTRA`, appended after `qz`, so a reader that selects
+    training columns by name reads both files the same way.
     """
 
     def __init__(self, csv_path: Path, extra_fields: Sequence[str] = ()):

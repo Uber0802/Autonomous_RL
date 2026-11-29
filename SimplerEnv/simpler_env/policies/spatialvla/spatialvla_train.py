@@ -1,35 +1,34 @@
 """SpatialVLA policy adapter for CRONOS — eval + PPO surface.
 
-Mirrors `simpler_env.policies.openvla.openvla_train.OpenVLAPolicy` so CRONOS
-can swap policies via `--policy` without touching the eval or PPO loops. PPO
-surface mirrors OpenVLA's `openvla_train.py:21-271` — LoRA r32 on the L7
-target set, two AdamW (`params_vla` lr 1e-4 / `params_vh` lr 3e-3), full
-save/load round-trip.
+Mirrors `simpler_env.policies.openvla.openvla_train.OpenVLAPolicy`, so CRONOS
+can swap policies via `--policy` without touching the eval or PPO loops: LoRA
+r32, two AdamW optimizers (`params_vla` lr 1e-4 / `params_vh` lr 3e-3), full
+save / load round trip.
 
-Eval contract (called by `eval_only.py` and `wrapper.CronosWrapper`):
-    - `__init__`         : load processor + model on GPU, set action-stats,
-                            wrap in LoRA (zero-init B → no effect on zero-shot
-                            forward), set up two optimizers
+Eval surface (`eval_only.py`, `wrapper.CronosWrapper`):
+    - `__init__`         : load processor + model on GPU, set action stats,
+                            wrap in LoRA (zero-init B, so the forward pass is
+                            unchanged at init), set up two optimizers
     - `_preprocess_obs`  : (image tensor, instruction list[, action_ids])
                             -> tokenized BatchFeature
     - `get_action`       : (obs, deterministic) -> (values, action_ids, logprobs)
-    - `get_action_chunk` : K-step open-loop chunk; co-gates E-4 chunk(4)
+    - `get_action_chunk` : K-step open-loop chunk
     - `prep_rollout`     : `.eval()`
-    - `get_action_stats` : delegates to the model (Option A' setter wired at load)
+    - `get_action_stats` : delegates to the model
 
-PPO contract (called by `CronosPPO.train_epoch` and the runner's PPO loop):
+PPO surface (`CronosPPO.train_epoch` and the runner):
     - `evaluate_actions` : (obs, action_ids, return_diagnostics=False)
                             -> (logprobs, entropy, values[, diag])
     - `get_value`        : prompt-only value
     - `prep_training`    : `.train()`
     - `save` / `load`    : PEFT adapter + value head + both optimizers + norm_stats
 
-Decisions baked in (eval plan §Approach):
+Fixed choices:
     prompt   = f"What action should the robot take to {instruction}?"
     unnorm   = "bridge_orig/1.0.0"
     decoding = greedy when deterministic (top_k=0, top_p=1.0, temperature=0)
 
-LoRA target_modules (the L7 set per the plan):
+LoRA target_modules:
     Gemma2 (language_model): q_proj, k_proj, v_proj, o_proj,
                              gate_proj, up_proj, down_proj, lm_head
     SigLIP (vision_tower)  : out_proj, fc1, fc2
@@ -38,11 +37,9 @@ LoRA target_modules (the L7 set per the plan):
     Projector              : linear  (only `multi_modal_projector.linear` ends
                               with `.linear`)
     Ego3D                  : position_embedding_head.0, position_embedding_head.3
-    `modules_to_save=[]`     → `spatial_embed_tokens` stays frozen (
-                              ground-truth: those embeddings are checkpoint-
-                              specific to the sft-bridge bin geometry and must
-                              not drift during PPO).
-    `init_lora_weights="gaussian"` matches openvla_train.py:69.
+    `modules_to_save=[]`     -> `spatial_embed_tokens` stays frozen (those
+                              embeddings are specific to the checkpoint's bin
+                              geometry and must not drift during PPO).
 """
 import copy
 import json
@@ -58,12 +55,11 @@ from model.modeling_spatialvla_valuehead import SpatialVLAForActionPredictionWit
 from simpler_env.policies.peft_compat import load_peft_adapter
 
 
-# Prompt template — matches `<repo>/SpatialVLA/test/test_huggingface.py`
-# and the eval plan §Approach ("Decisions baked in"). Lowercasing the
-# instruction makes minor case differences ("Carrot" vs "carrot") inert.
+# Prompt template. Lowercasing the instruction makes case differences
+# ("Carrot" vs "carrot") inert.
 _PROMPT_TEMPLATE = "What action should the robot take to {instruction}?"
 
-# L7 LoRA target set (see module docstring for grouping / rationale).
+# LoRA target modules (see the module docstring).
 _LORA_TARGET_MODULES = [
     # Gemma2 language model.
     "q_proj", "k_proj", "v_proj", "o_proj",
@@ -87,37 +83,30 @@ class SpatialVLAPolicy:
     `vla_lr`, `vla_vhlr`, `vla_optim_beta1`, `vla_optim_beta2`.
     """
 
-    # action token width per single action — buffer width. NOT the
-    # continuous DoF (which is 7, returned by `get_action_dim` and consumed by
-    # the wrapper decoder). main.py:333 reads this to size the replay buffer's
-    # `actions.dat` memmap; conflating with DoF would either size the buffer
-    # wrong or crash the per-step gather. See .
+    # Action tokens per action = replay-buffer width. Not the continuous DoF (7,
+    # returned by `get_action_dim` and used by the wrapper's decoder).
     act_token_len: int = 3
 
     def __init__(self, all_args, device_id: int):
         self.args = all_args
         self.device_id = device_id
         self.tpdv = dict(device=torch.device(f"cuda:{device_id}"), dtype=torch.bfloat16)
-        # `action_scale=1.0` matches `OpenVLAPolicy.__init__` (openvla_train.py:27).
         self.action_scale = 1.0
 
-        # Processor — AutoProcessor dispatches to SpatialVLAProcessor via
-        # processor_config.json's auto_map.
+        # AutoProcessor dispatches to SpatialVLAProcessor via processor_config.json.
         #
-        # `padding_side="left"` is REQUIRED, not cosmetic: with mixed-length
-        # instructions in a batch, left-padding right-aligns every sequence so
-        # (a) the prefill last-token hidden state used by the value head is at
-        # index -1 for every sample, and (b) the first generated token aligns
-        # across the batch. Right-padding would break both.
+        # `padding_side="left"` is required: with mixed-length instructions in a
+        # batch, left-padding right-aligns every sequence, so the last-token hidden
+        # state used by the value head is at index -1 for every sample and the first
+        # generated token aligns across the batch.
         self.processor = AutoProcessor.from_pretrained(
             self.args.vla_path, trust_remote_code=True,
         )
         self.processor.tokenizer.padding_side = "left"
 
-        # Base model — raw checkpoint via `vla_path`. PEFT (if any) is layered
-        # on top below; for the no-`vla_load_path` branch the LoRA B matrix is
-        # zero-initialized so the forward at init is byte-identical to the raw
-        # model (eval baseline unchanged).
+        # Base model from `vla_path`; PEFT is layered on top below. Without
+        # `vla_load_path` the LoRA B matrix is zero-initialized, so the forward pass
+        # at init equals the raw model's.
         self.vla = SpatialVLAForActionPredictionWithValueHead.from_pretrained(
             self.args.vla_path,
             torch_dtype=torch.bfloat16,
@@ -127,21 +116,15 @@ class SpatialVLAPolicy:
             vh_mode="a0",
         )
 
-        # Deterministic value-head init mirrors `OpenVLAPolicy.__init__:51-53`
-        # (from_pretrained's internal HF init isn't seeded). Required for
-        # gate determinism across reruns.
+        # Deterministic value-head init (from_pretrained's internal init is not seeded).
         torch.manual_seed(self.args.seed)
         torch.cuda.manual_seed_all(self.args.seed)
         self.vla.value_head._init_weights()
 
-        # Option A' wiring (E-2): bridge SpatialVLA's processor-side stats onto
-        # the model so `policy.vla.get_action_stats(unnorm_key)` at
-        # `eval_only.py:164` returns the bridge_orig/1.0.0 stats. Shared dict
-        # reference, no copy, so the two views can't drift.
+        # Bridge the processor's action statistics onto the model, so
+        # `policy.vla.get_action_stats(unnorm_key)` returns them (shared dict).
         self.vla.set_action_stats(self.processor.statistics)
-        # geometry derivation: single source of truth for the per-range
-        # token bounds. Imported by the gates as module-level globals; calling
-        # this BEFORE PEFT avoids any proxy-getattr surprises.
+        # Per-range token bounds from the action tokenizer; set before PEFT wraps the model.
         self.vla.set_action_tokenizer(self.processor.action_tokenizer)
 
         # LoRA wrap. The no-`vla_load_path` branch is the fresh
@@ -159,10 +142,8 @@ class SpatialVLAPolicy:
                 lora_alpha=min(lora_rank, 16),
                 lora_dropout=0.0,
                 target_modules=_LORA_TARGET_MODULES,
-                # Freeze spatial_embed_tokens (M4): those embeddings are tied to
-                # the checkpoint's specific bin geometry; modifying them via
-                # `modules_to_save` would silently drift the action geometry
-                # `set_action_tokenizer` derived at load.
+                # `spatial_embed_tokens` stays frozen: those embeddings are tied to
+                # the checkpoint's bin geometry.
                 modules_to_save=[],
                 init_lora_weights="gaussian",
             )
@@ -183,16 +164,13 @@ class SpatialVLAPolicy:
                 if self.args.vla_unnorm_key not in self.vla.base_model.model.statistics:
                     self.vla.base_model.model.statistics[self.args.vla_unnorm_key] = ds[self.args.vla_unnorm_key]
 
-        # Re-enable the value head: `get_peft_model` freezes the entire base
-        # model except LoRA params; we want value_head fully trainable (it
-        # rides in `vh_optimizer`, not the LoRA-tracking `vla_optimizer`).
-        # Mirrors openvla_train.py:82-84.
+        # `get_peft_model` freezes everything except the LoRA params; the value
+        # head stays trainable (it is stepped by `vh_optimizer`).
         for name, param in self.vla.named_parameters():
             if "value_head" in name:
                 param.requires_grad = True
 
-        # Print the trainable-parameter breakdown (PEFT's own summary) once at
-        # load — useful for sanity-checking the L7 target set actually matches.
+        # Trainable-parameter summary: a quick check that the LoRA targets matched.
         self.vla.print_trainable_parameters()
 
         # Optimizers — two AdamW per the lr split (1e-4 LoRA, 3e-3 value head).
@@ -214,8 +192,7 @@ class SpatialVLAPolicy:
                 ts = torch.load(training_state_path, map_location=self.tpdv["device"],
                                 weights_only=False)
                 if "vh" in ts:
-                    # `assign=True` so dtype/device tensors are taken as-is
-                    # rather than cast in place (mirrors openvla_train.py:101).
+                    # `assign=True`: take the tensors' dtype / device as they are.
                     self.vla.value_head.load_state_dict(ts["vh"], assign=True)
                 else:
                     print("Warning: value_head state not found in training_state")
@@ -253,7 +230,7 @@ class SpatialVLAPolicy:
     def _preprocess_obs(self, x: dict, action_ids: torch.Tensor = None) -> BatchFeature:
         """Tokenize (image, instruction[, action]) into the model's input layout.
 
-        Inputs (CRONOS contract — same shape as OpenVLA's, see openvla_train.py:120):
+        Inputs (same shape as OpenVLA's):
             x["image"]            : torch.Tensor uint8 [B, H, W, 3]
             x["task_description"] : list[str] of length B
             action_ids (optional) : torch.LongTensor [B, ACTION_LEN]  — token ids
@@ -290,13 +267,11 @@ class SpatialVLAPolicy:
         )
 
         if action_ids is not None:
-            # build the suffix from the EXACT sampled token ids.
-            # `processor(..., suffix_actions=...)` would *re-discretize* via
-            # the action tokenizer — wrong for off-policy scoring where we
-            # need to score the actually-sampled tokens. Instead pass the
-            # token strings directly via the `suffix=...` kwarg (consumed at
-            # processing_spatialvla.py:122) — the processor still appends one
-            # `eos` (L151) and emits `token_type_ids` + masked `labels` (L190).
+            # Build the suffix from the exact sampled token ids. `processor(...,
+            # suffix_actions=...)` would re-discretize through the action
+            # tokenizer; passing the token strings via `suffix=` scores the sampled
+            # tokens, and the processor still appends `eos` and emits
+            # `token_type_ids` + `labels`.
             tok = self.processor.tokenizer
             suffix_strs = [
                 "".join(tok.convert_ids_to_tokens(row.tolist()))
@@ -311,11 +286,10 @@ class SpatialVLAPolicy:
     # --- inference (rollout) ---------------------------------------------------
 
     def get_action(self, x: dict, deterministic: bool) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Single-step action (PPO unit + single-step eval baseline).
+        """Single-step action.
 
-        Returns `(values, action_ids, logprobs)` — OPPOSITE order from
-        `evaluate_actions`'s `(logprobs, entropy, values)`. Mirrors
-        `OpenVLAPolicy.get_action` openvla_train.py:156-172.
+        Returns `(values, action_ids, logprobs)` — the opposite order from
+        `evaluate_actions`'s `(logprobs, entropy, values)`, as in `OpenVLAPolicy`.
         """
         temperature = self.args.vla_temperature_eval if deterministic else self.args.vla_temperature
         do_sample = (temperature != 0.0)
@@ -336,10 +310,7 @@ class SpatialVLAPolicy:
         return values, action_ids, logprobs
 
     def get_action_chunk(self, x: dict, chunk: int) -> torch.Tensor:
-        """K-step open-loop action chunk (E-4 chunk(4) co-gate; not a PPO unit).
-
-        Returns `action_ids[B, 3*K]`.
-        """
+        """K-step open-loop action chunk. Returns `action_ids[B, 3*K]`."""
         features = self._preprocess_obs(x)
         action_ids = self.vla.predict_action_chunk(
             **features,
@@ -397,22 +368,12 @@ class SpatialVLAPolicy:
         self.vla.eval()
 
     def prep_training(self) -> None:
-        """Switch to train mode (enables dropout / disables eval-only paths).
-
-        SpatialVLA's LoRA has dropout 0.0 and Gemma2 RMSNorm has no
-        train/eval-dependent state, so this is mostly a no-op except for the
-        attention-implementation dropout-rate gate (`config.training`).
-
-        phaseO-5 history: gradient checkpointing on the LM trunk was attempted
-        alongside `buffer_minibatch=40 / alg_gradient_accum=4` (plan §A3.1).
-        Parity held (grad max|Δ| 1.75 ≤ TOL_GRAD 9.375) but PPO update was
-        0.72× SLOWER — checkpointing recompute tax outweighed the per-minibatch
-        overhead savings. Reverted: no checkpointing here, no minibatch
-        widening in main.py."""
+        """Switch to train mode. SpatialVLA's LoRA has dropout 0.0 and Gemma2's
+        RMSNorm has no train/eval state, so this mostly affects `config.training`."""
         self.vla.train()
 
     def get_action_stats(self, unnorm_key=None):
-        """Pass-through to the model; the adapter wired Option A' at load."""
+        """Pass-through to the model."""
         return self.vla.get_action_stats(unnorm_key)
 
     # --- save / load ---------------------------------------------------------
@@ -420,11 +381,8 @@ class SpatialVLAPolicy:
     def save(self, path: Path, extra_state: dict = None) -> None:
         """Persist adapter + value head + both optimizers + norm stats.
 
-        Mirrors `OpenVLAPolicy.save` (openvla_train.py:226-239). The
-        SpatialVLA-specific bit is the `norm_stats` dump: stats live on the
-        processor (Option A'), so we serialize `self.vla.statistics` (which
-        is the same dict object) to `dataset_statistics.json` for `load` to
-        re-bridge after a fresh `from_pretrained`.
+        The action statistics live on the processor, so `self.vla.statistics` (the
+        same dict) is written to `dataset_statistics.json` for `load` to restore.
         """
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
@@ -442,14 +400,13 @@ class SpatialVLAPolicy:
             training_state.update(extra_state)
         torch.save(training_state, path / "training_state.pt")
 
-        # norm_stats sidecar (Option A'). PeftModel.statistics proxies to the
-        # underlying model; getattr walks through to find it.
+        # Action statistics, saved next to the adapter.
         stats = self._statistics_dict()
         with open(path / "dataset_statistics.json", "w") as f:
             json.dump(stats, f)
 
     def load(self, path: Path) -> None:
-        """Reload the full PPO surface from `path`. Mirrors `OpenVLAPolicy.load`.
+        """Reload the full PPO surface from `path`.
 
         Tears down the current model, fresh-loads the base from `vla_path`,
         wraps it with the saved adapter (`load_peft_adapter`), re-bridges stats + the
@@ -469,8 +426,8 @@ class SpatialVLAPolicy:
             device_map=f"cuda:{self.device_id}",
             vh_mode="a0",
         )
-        # Re-bridge Option A' BEFORE PEFT-wrapping (so the model.statistics dict
-        # is the processor's; otherwise PEFT's proxy may copy the attribute).
+        # Set the statistics before PEFT wraps the model, so `model.statistics` is
+        # the processor's dict.
         self.vla.set_action_stats(self.processor.statistics)
         self.vla.set_action_tokenizer(self.processor.action_tokenizer)
 

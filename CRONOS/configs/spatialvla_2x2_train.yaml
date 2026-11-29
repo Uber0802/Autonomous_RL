@@ -21,29 +21,25 @@
 #       --task-len 80 --segment-len 80 --reset-unsuitable \
 #       --max-episodes 8
 #
-# Both runs start fresh from the sft-bridge base (no --vla-load-path / no
-# --resume-from). The non-episodic run is NOT warm-started from the episodic
-# one; each is its own paired McNemar comparison against the zero-shot
-# baseline (`configs/eval/one_group_2x2_eval24.yaml`).
+# Both runs start from the sft-bridge base checkpoint (no --vla-load-path).
 
-cronos_version: V0.99
+cronos_version: V1.0
 
 # --- policy / VLA wiring ---
 policy: spatialvla
 vla_path: IPEC-COMMUNITY/spatialvla-4b-224-sft-bridge
-# Note: the main.py default is `bridge_orig` (wrong for SpatialVLA);
-# this YAML pins `bridge_orig/1.0.0` so `get_action_stats` finds the right q01/q99.
+# SpatialVLA needs the `bridge_orig/1.0.0` unnorm key (main.py's default is OpenVLA's).
 vla_unnorm_key: bridge_orig/1.0.0
 vla_lr: 1.0e-4                       # LoRA AdamW lr (params_vla)
 vla_vhlr: 3.0e-3                     # value-head AdamW lr (params_vh)
 
-# --- scene (single group, identical to configs/eval/one_group_2x2_eval24.yaml) ---
+# --- scene ---
 task_order: sequential
 fan_out: true
 
 groups:
   - name: "default"
-    num_envs: 64                     # PPO training num_envs (the eval config uses 24)
+    num_envs: 64
     obj: [7, 2]                      # ketchup_bottle, kitchen_shovel
     recep: [1, 2]                    # yellow_plate, cloth
     task_sequence:                   # explicit form of the auto-generated 4 N×M combos
@@ -51,7 +47,7 @@ groups:
       - "put obj1 on recep2"
       - "put obj2 on recep1"
       - "put obj2 on recep2"
-    eval_tasks:                      # same set drives mid-training rotation eval
+    eval_tasks:                      # also used by the training-time eval
       - "put obj1 on recep1"
       - "put obj1 on recep2"
       - "put obj2 on recep1"

@@ -265,32 +265,6 @@ class BasePickPlace(BaseEnv):
             )
             src_on_target2 = xy_flag2 & z_flag2
 
-        # whether moved the correct object
-        # source_obj_xy_move_dist = torch.linalg.norm(
-        #     self.episode_source_obj_xyz_after_settle[:, :2] - source_obj_pose.p[:, :2],
-        #     dim=1,
-        # )
-        # other_obj_xy_move_dist = []
-        # for obj_name in self.objs.keys():
-        #     obj = self.objs[obj_name]
-        #     obj_xyz_after_settle = self.episode_obj_xyzs_after_settle[obj_name]
-        #     if obj.name == self.source_obj_name:
-        #         continue
-        #     other_obj_xy_move_dist.append(
-        #         torch.linalg.norm(
-        #             obj_xyz_after_settle[:, :2] - obj.pose.p[:, :2], dim=1
-        #         )
-        #     )
-
-        # moved_correct_obj = (source_obj_xy_move_dist > 0.03) and (
-        #     all([x < source_obj_xy_move_dist for x in other_obj_xy_move_dist])
-        # )
-        # moved_wrong_obj = any([x > 0.03 for x in other_obj_xy_move_dist]) and any(
-        #     [x > source_obj_xy_move_dist for x in other_obj_xy_move_dist]
-        # )
-        # moved_correct_obj = False
-        # moved_wrong_obj = False
-
         # whether the source object is grasped
 
         is_src_obj_grasped = torch.zeros((b,), dtype=torch.bool, device=self.device)  # [b]
@@ -300,16 +274,9 @@ class BasePickPlace(BaseEnv):
             grasped = self.agent.is_grasping(self.objs_carrot[name])  # [b]
             is_src_obj_grasped = torch.where(is_select, grasped, is_src_obj_grasped)  # [b]
 
-        # if is_src_obj_grasped:
         self.consecutive_grasp += is_src_obj_grasped
         self.consecutive_grasp[is_src_obj_grasped == 0] = 0
         consecutive_grasp = self.consecutive_grasp >= 5
-        #print(f"is_src_obj_grasped: {is_src_obj_grasped.squeeze().cpu().tolist()}")
-        #print(f"consecutive_grasp: {self.consecutive_grasp.squeeze().cpu().tolist()}")
-        #g = self.episode_stats["is_src_obj_grasped"]
-        #print(f"info is_src_obj_grasped: {g.squeeze().cpu().tolist()}")
-        #g = self.episode_stats["consecutive_grasp"]
-        #print(f"info consecutive_grasp: {g.squeeze().cpu().tolist()}")
 
         # whether the source object is on the target object based on bounding box position
         tgt_obj_half_length_bbox = getattr(self, "plate_bbox_world", torch.zeros((b, 3), device=self.device)) / 2
@@ -405,27 +372,17 @@ class BasePickPlace(BaseEnv):
 
     def reset_unsuitable_envs(self, env_idx=[], obj_mask=None, recep_mask=None,
                               reasons=None, fully_reset_envs=None, respawn_ids=None):
-        """Respawns envs whose objects/receptacles have fallen.
+        """Respawn the envs whose objects / receptacles are unsuitable.
 
-        M2 Phase B: when ``obj_mask`` and ``recep_mask`` are provided
-        (by ``ResetStrategy.reset_unsuitable_envs``), they come from the
-        registered ``UnsuitableDetector`` and are the source of truth for
-        which task-relevant actor (current carrot or current plate) to respawn
-        per env. When omitted, falls back to the inlined ``< 0.7``
-        thresholds for backward compatibility.
+        ``obj_mask`` / ``recep_mask`` (from ``ResetStrategy.reset_unsuitable_envs``)
+        say which task-relevant actor to respawn per env; without them the ``< 0.7``
+        height threshold is used. ``reasons`` is an optional list[dict[env_idx, str]]
+        from the detector, printed with the HSR log line.
 
-        M3c: optional ``reasons`` is a list[dict[env_idx, str]] from the
-        detector explaining which axis violated the workspace AABB; printed
-        with the HSR log line so HSR fires are diagnostic-grade.
-
-        M3 (full-env fix): optional ``fully_reset_envs`` is a bool tensor
-        of shape ``(num_envs,)`` from the per_env / all scopes. For each env
-        with ``fully_reset_envs[i] == True``, every actor of that env (all N
-        carrots AND all M plates, not just the task-relevant pair) is
-        respawned to a fresh ``xyz_configs`` draw. Hidden slots (cid < 0) are
-        skipped. ``obj_mask``/``recep_mask`` are only consulted for envs that
-        are NOT in ``fully_reset_envs`` (so per_actor scope still hits the
-        task-relevant single-actor path).
+        ``fully_reset_envs`` is an optional bool tensor ``(num_envs,)`` (scopes
+        per_env / all): every actor of those envs (all N objects and all M
+        receptacles, hidden slots skipped) gets a fresh ``xyz_configs`` draw, and
+        the masks are only consulted for the other envs.
         """
         xyz_min = torch.tensor([-0.235, -0.075, 0.92], device=self.device)
         xyz_max = torch.tensor([-0.085,  0.075, 0.95], device=self.device)
@@ -473,21 +430,14 @@ class BasePickPlace(BaseEnv):
         quant_indices = indices % l2
         quant_sample = torch.tensor(self.quat_configs[quant_indices], device=self.device)
 
-        # HSR: respawn the env's task carrot/plate at the position
-        # of the active slot it actually occupies. Use the per-env `_reset_mask`
-        # trick (proven correct for physics — only respawned envs are touched).
-        # Note: this means the post-respawn frame has a 1-step camera lag (the
-        # new positions appear at frame 1 of the next segment, not frame 0),
-        # because SAPIEN 3's GPU camera buffer is updated by `scene.step` and
-        # masked set_pose calls don't trigger a re-render. A full-batch set_pose
-        # alternative was tried but causes non-target envs' actors to "fly
-        # away" on the next `_settle` due to floating-point round-trip
-        # perturbations. The 1-frame visual lag is the lesser of the two evils.
+        # Respawn the env's task object / receptacle at the slot it occupies, with a
+        # masked set_pose (`_reset_mask`), so only the respawned envs are touched. The
+        # GPU camera buffer is refreshed by `scene.step`, so the new poses show up
+        # one frame later.
         #
-        # `xyz_configs` is shape (Nconfigs, NUM_OBJECTS+NUM_RECEPTACLES, 3) —
-        # slots [0..N-1] are carrot positions, [N..N+M-1] are plate positions.
-        # `quat_configs[...,0]` is the rotated carrot quat, `[...,1]` is the
-        # identity plate quat (matches `_initialize_episode`).
+        # `xyz_configs` is (Nconfigs, NUM_OBJECTS + NUM_RECEPTACLES, 3): slots
+        # [0..N-1] are objects, [N..N+M-1] receptacles. `quat_configs[..., 0]` is the
+        # rotated object quat, `[..., 1]` the identity receptacle quat.
         N = self.NUM_OBJECTS
         M = self.NUM_RECEPTACLES
         all_c = torch.stack(self._all_carrot_ids, dim=0)        # (N, num_envs)
@@ -523,7 +473,7 @@ class BasePickPlace(BaseEnv):
             for slot in range(N):
                 cid = int(all_c[slot, env_i].item())
                 if cid < 0:
-                    continue  # hidden slot (M2 mixed-N/M)
+                    continue  # hidden slot
                 name = self.carrot_names[cid]
                 actor = self.objs_carrot[name]
                 phys = self._slot(slot)
@@ -553,14 +503,8 @@ class BasePickPlace(BaseEnv):
                 s = self._slot(int(active_c[idx].item()))
                 _masked_set_pose(a, idx, pos[s], quant[0])
 
-        # snapshot the current robot qpos BEFORE _settle so we can
-        # restore it after. In the post-_settle snap forced the arm to
-        # `self.initial_qpos`, which broke HSR-only semantics by silently
-        # resetting the robot whenever HSR fired. The drift during _settle's
-        # 0.5s of physics is still a real problem (PD control can't hold pose
-        # perfectly), but the right fix is to restore the pre-settle pose, not
-        # the home pose. The train loop calls reset_robot() separately when LSR
-        # is requested; that path snaps to initial_qpos.
+        # Keep the arm where it was: restore the pre-settle qpos after `_settle`, so
+        # an HSR respawn does not reset the robot.
         robot_qpos_pre_settle = self.agent.robot.get_qpos().clone()
 
         self._settle(0.5)
@@ -648,9 +592,6 @@ class BasePickPlace(BaseEnv):
 
         rgb_ret = torch.clamp(rgb_ret, 0, 255)  # [b, H, W, 3]
         rgb_ret = rgb_ret.to(torch.uint8)  # [b, H, W, 3]
-
-        # rgb = rgb * (1 - mask) + overlay_img * mask
-        # rgb = rgb * 0.5 + overlay_img * 0.5 # "debug" mode
 
         return rgb_ret
 
@@ -791,10 +732,6 @@ class BaseMultiPickPlace(BasePickPlace):
         return tasks_all_env
 
 
-
-# --- M2 Phase B: legacy TwoObjectOneReceptacle and OneObjectTwoReceptacle
-# classes were deleted here. Their behavior is preserved by PickPlaceNxM-v1(N=2, M=1)
-# and PickPlaceNxM-v1(N=1, M=2) below; see _NxM_PRESETS.
 
 
 class GenericNxMPickPlace(BaseMultiPickPlace):
@@ -951,14 +888,13 @@ class GenericNxMPickPlace(BaseMultiPickPlace):
         return out
 
     def _initialize_episode_pre(self, env_idx, options):
-        """AutoRL-aligned episode initialization.
+        """Episode initialization.
 
-        Matches AutoRL's ``TwoObjectTwoReceptacle._initialize_episode_pre``:
-        - Objects and plates are FIXED from ``DEFAULT_OBJ_INDICES`` /
+        - Objects and receptacles are fixed from ``DEFAULT_OBJ_INDICES`` /
           ``DEFAULT_PLATE_INDICES`` (1-based, converted to 0-based here).
         - Overlay is derived from ``episode_id``.
-        - Position and quaternion: from ``episode_id`` when obj_set=="fixed",
-          per-env random otherwise (matching AutoRL's ``rand_id`` path).
+        - Position and quaternion: from ``episode_id`` when obj_set == "fixed",
+          per-env random otherwise.
         """
         b = len(env_idx)
         assert b == self.num_envs
@@ -969,7 +905,7 @@ class GenericNxMPickPlace(BaseMultiPickPlace):
         else:
             self._generate_init_pose()
 
-        # --- Factor sizes (AutoRL: lc=16, lp=1, le=16) ---
+        # --- Factor sizes ---
         lc = 16
         lp = 1
         le = 16
@@ -1020,15 +956,11 @@ class GenericNxMPickPlace(BaseMultiPickPlace):
         self.select_pos_ids = (episode_id // l2) % l1
         self.select_quat_ids = episode_id % l2
 
-        # Per-env random pose for non-fixed obj_set (matching AutoRL exactly)
+        # Per-env random pose for a non-fixed obj_set
         self.last_layout_rand_ids = None
         if obj_set != "fixed" and "layout_ids" in options:
-            # Explicit per-env layout draw (envs/rng_streams.py). Replaces the
-            # torch.randint below, which consumes the global CUDA generator that
-            # the policy's action sampling also advances — so the layout an env
-            # got depended on how many actions had been sampled before it. An
-            # id is a uniform 62-bit integer; `% ltt` maps it onto the same
-            # uniform-over-configs distribution the randint drew from.
+            # Explicit per-env layout draw (envs/rng_streams.py): a uniform 62-bit
+            # id, mapped onto the config table with `% ltt`.
             ids = torch.as_tensor(options["layout_ids"], dtype=torch.long, device=self.device).reshape(b)
             rand_id = ids % ltt
             self.last_layout_rand_ids = rand_id
@@ -1192,13 +1124,8 @@ class GenericNxMPickPlace(BaseMultiPickPlace):
         self.agent.robot.set_pose(self.initial_robot_pos)
         self.agent.reset(init_qpos=self.initial_qpos)
 
-        # Fix: push the just-set CPU state (robot at initial pose +
-        # initial qpos) to the GPU so the camera renders the robot at its
-        # initial pose. Without this, BaseEnv.reset()'s post-init render reads
-        # the stale GPU state from the prior _settle (when the robot was at
-        # safe_robot_pos ~1m above the table) and the rollout's first frame
-        # shows the robot floating in the air. Mirrors the GPU-sync block in
-        # ResetStrategy.reset_robot which is correctly placed after qpos snap.
+        # Push the just-set state (robot at its initial pose and qpos) to the GPU, so
+        # the first rendered frame does not show the robot where `_settle` parked it.
         self.scene._gpu_apply_all()
         self.scene.px.gpu_update_articulation_kinematics()
         self.scene._gpu_fetch_all()
@@ -1234,30 +1161,19 @@ class GenericNxMPickPlace(BaseMultiPickPlace):
 
 
 
-# --- M2 Phase B: PickPlaceNxM-v1 -------------------------------------
+# --- PickPlaceNxM-v1 ---
 #
-# Single parametric backbone for every (N, M) shape CRONOS supports. Replaces
-# the 8 legacy `@register_env` shims that lived above. Built on top of
-# `GenericNxMPickPlace`, which already has all the canonical machinery
-# (`_all_carrot_ids`, `_all_plate_ids`, `_slot()`, etc.) — `PickPlaceNxM`
-# just looks up the per-shape preset/slot-order/defaults from a table at
-# construction time and forwards everything else.
-#
-# The `_NxM_PRESETS` table is the single source of truth for shape metadata.
-# Each entry holds:
+# One parametric env for every supported (N, M) shape, built on
+# `GenericNxMPickPlace`. `_NxM_PRESETS` holds, per shape:
 #   POSE_PRESET, POSE_PRESET_OOD, SLOT_ORDER, DEFAULT_OBJ_INDICES, DEFAULT_PLATE_INDICES
 #
-# SLOT_ORDER maps logical slot index (carrots first, then plates) to the
-# physical preset slot index defined in `suite.POSE_PRESETS[...]`. For most
-# shapes this is the identity; for (N=2, M=1) the legacy preset has
-# slot_heights=[0.95, 0.92, 1.0] = [carrot, plate, extra_carrot], which
-# requires SLOT_ORDER=[0, 2, 1] to map [carrot, carrot, plate] correctly.
+# SLOT_ORDER maps the logical slot index (objects first, then receptacles) to
+# the slot index of `suite.POSE_PRESETS[...]`. It is the identity except for
+# (N=2, M=1), whose preset is ordered [object, receptacle, extra object].
 
 _NxM_PRESETS: dict = {
-    # (N, M) -> dict of class attrs
-    # Object/plate selection: FIXED from DEFAULT_*_INDICES (1-based).
-    # Matches AutoRL's TwoObjectTwoReceptacle design for all shapes.
-    # Position/quaternion: per-env random when obj_set != "fixed".
+    # (N, M) -> class attributes. Objects / receptacles are fixed from
+    # DEFAULT_*_INDICES (1-based); pose is per-env random when obj_set != "fixed".
     (2, 1): dict(
         POSE_PRESET="TwoObjectOneReceptacle",
         POSE_PRESET_OOD="",
@@ -1319,13 +1235,13 @@ _NxM_PRESETS: dict = {
 
 @register_env("PickPlaceNxM-v1", max_episode_steps=80, asset_download_ids=["bridge_v2_real2sim"])
 class PickPlaceNxM(GenericNxMPickPlace):
-    """Parametric pick-place env. `N` carrots and `M` receptacles per env.
+    """Parametric pick-place env: `N` objects and `M` receptacles per env.
 
     Usage:
         gym.make("PickPlaceNxM-v1", num_envs=64, N=2, M=1, ...)
 
-    Defaults to (N=2, M=1) for parity with the baseline run. The
-    accepted (N, M) pairs are exactly the 8 shapes in `_NxM_PRESETS`.
+    Defaults to (N=2, M=1). The accepted (N, M) pairs are the shapes in
+    `_NxM_PRESETS`.
     """
 
     def __init__(self, *args, N: int = 2, M: int = 1, **kwargs):

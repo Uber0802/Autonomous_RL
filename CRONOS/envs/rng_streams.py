@@ -5,9 +5,8 @@ a readable key — e.g. ``layout|seed=0|domain=in_domain|set=1`` — by SHA-256.
 Consequences:
 
 - A value depends only on its key, never on how much of some shared generator
-  was consumed before it. The env's own `torch.randint` layout draw shares the
-  global CUDA generator with the policy's action sampling, so the layout an env
-  received used to depend on the checkpoint being evaluated.
+  was consumed before it (the env's own `torch.randint` layout draw shares the
+  global CUDA generator with the policy's action sampling).
 - The key *is* the record: logging it (plus the drawn integers) is enough to
   reproduce or audit a draw, with no generator state to serialise.
 - Adding sequences, domains or scenes does not shift existing draws: streams
@@ -18,7 +17,7 @@ Used by standalone eval (`evaluation/plan.py`) and by training (`main.py`):
 training draws every scene quantity — episode layouts, HSR respawn poses and the
 layouts of training-time eval — from `scene_ids`, and the task schedule from
 `task_rng`, so neither the task order nor the policy's sampling on the GPU can
-move a scene. `--legacy-rng` restores the old global-generator draws.
+move a scene. `--legacy-rng` draws from the global generators instead.
 """
 
 from __future__ import annotations

@@ -1,8 +1,8 @@
 #!/bin/bash
 # reb_eval_gpu5.sh — the remaining CRONOS_Reb standalone evals, one after another on one GPU.
 #
-#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/doc/reb_eval_gpu5.sh        # GPU 5
-#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/doc/reb_eval_gpu5.sh 3      # another GPU
+#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/history/stack_cube_rebuttal/reb_eval_gpu5.sh        # GPU 5
+#   bash /mnt/lab-home/ChengDian/CRONOS_CodeRefactoring/V0.93/CRONOS/history/stack_cube_rebuttal/reb_eval_gpu5.sh 3      # another GPU
 #
 # Run in the training conda env (CE_SpVLA), e.g. inside tmux. Order:
 #   gy_T80_327K   (matched reset count, checkpoint exists)
@@ -10,7 +10,7 @@
 #   gy_T320_1310K, rb_T80_1310K, rb_T320_1310K  (wait until training writes the final checkpoint)
 # A job whose eval dir already holds a complete eval is skipped, so re-running is safe.
 # Each eval: single-task, 4 domains x 4 pose sets x 64 envs = 1,024 trials (temperature 0).
-# Log per eval: <eval dir>/<tag>.log. Afterwards: python tools/reb_results.py
+# Log per eval: <eval dir>/<tag>.log. Afterwards: python history/stack_cube_rebuttal/reb_results.py
 
 set -u
 GPU=${1:-1}
@@ -62,4 +62,4 @@ for j in "${JOBS[@]}"; do
   rc=$?
   echo "[$(ts)] $tag: exited with $rc  (log: $out/$tag.log)"
 done
-echo "[$(ts)] queue finished. Results: cd $CRONOS && python tools/reb_results.py"
+echo "[$(ts)] queue finished. Results: cd $CRONOS && python history/stack_cube_rebuttal/reb_results.py"

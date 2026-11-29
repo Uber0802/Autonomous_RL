@@ -541,29 +541,6 @@ class TestRecordsAndOutputs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fingerprints differ"):
                 tool.merge(Path(root) / "out3", [a, c], "eval_report.txt")
 
-    def test_mcnemar_pairs_every_round(self):
-        # plotting/ (incl. mcnemar_pair.py) is not shipped in this release yet.
-        # Skip only when the module is absent; an ImportError from inside it
-        # must still fail the test.
-        import importlib
-        import importlib.util
-        # find_spec on a submodule raises when the parent package is missing,
-        # so check the parent first.
-        if (importlib.util.find_spec("plotting") is None
-                or importlib.util.find_spec("plotting.mcnemar_pair") is None):
-            self.skipTest("plotting/mcnemar_pair.py not present")
-        mc = importlib.import_module("plotting.mcnemar_pair")
-        plan, pd = self.plan_dict(domains=["in_domain"])
-        with tempfile.TemporaryDirectory() as d:
-            self.simulate(d, plan)
-            path = Path(d) / R.PER_TRIAL
-            rows = R.read_rows(path)
-            for r in rows:
-                r["prefix"] = f"in_domain_seq{r['seq_idx']}_task{r['task_idx']}"
-            R.atomic_write_csv(path, R.PER_TRIAL_FIELDS, rows)
-            self.assertEqual(len(mc.read_per_trial(path)), 6 * 4 * 64)
-            self.assertEqual(len(mc.read_per_trial(path, {"training"})), 4 * 64)
-
 
 class TestProvenance(unittest.TestCase):
     def setUp(self):
@@ -601,10 +578,13 @@ class TestProvenance(unittest.TestCase):
         prov = check_against_training(load_cronos_config(path), prov, load_cronos_config, True)
         self.assertTrue(prov["check"].startswith("MISMATCH"))
 
-    def test_legacy_reduced_env_eval_config_is_rejected(self):
+    def test_reduced_env_eval_config_is_rejected(self):
         from evaluation.provenance import resolve_config_path, check_against_training
-        legacy = ROOT / "configs/eval/two_group_2x2.yaml"
-        path, prov = resolve_config_path(str(legacy), str(self.ckpt), self.root)
+        reduced = self.root / "configs" / "reduced.yaml"
+        text = self.train_cfg.read_text()
+        self.assertIn("num_envs: 32", text)
+        reduced.write_text(text.replace("num_envs: 32", "num_envs: 8"))
+        path, prov = resolve_config_path(str(reduced), str(self.ckpt), self.root)
         with self.assertRaisesRegex(ValueError, "num_envs"):
             check_against_training(load_cronos_config(path), prov, load_cronos_config, False)
 
@@ -711,7 +691,7 @@ class FakeT:
 
 
 def old_inline_pose_writer(csv_path, poses, instr, num_envs, episode, segment_id, total_steps, phase):
-    """Verbatim copy of the pre-refactor main.py::_record_segment_pose body."""
+    """Reference implementation of the segment-pose row format."""
     write_hdr = not csv_path.exists()
     ep_1, seg_1 = episode, segment_id + 1
 

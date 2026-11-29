@@ -1,0 +1,23 @@
+# Paths of this branch that are NOT part of the public tree. One per line,
+# relative to the repository root; a trailing "/" means the whole directory.
+# Everything else that git tracks is public and must be publishable as it is.
+
+.gitignore
+CRONOS/doc/
+CRONOS/history/
+
+# analysis tools that are not released
+CRONOS/plotting/extract_run_frames.py
+CRONOS/plotting/hsr_need_common.py
+CRONOS/plotting/mcnemar_pair.py
+CRONOS/plotting/parse_autorl_eval.py
+CRONOS/plotting/plot_hsr_envs_curve.py
+CRONOS/plotting/plot_hsr_need_panels.py
+CRONOS/plotting/render_asset_catalog.py
+CRONOS/plotting/render_background_catalog.py
+CRONOS/plotting/render_episode_boundaries.py
+CRONOS/plotting/render_segment_frames.py
+CRONOS/plotting/figures/
+
+# tests of unreleased tools
+CRONOS/tests/test_mcnemar_pair.py

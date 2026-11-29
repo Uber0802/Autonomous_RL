@@ -4,7 +4,7 @@ Index of the documentation: [`../README.md`](../README.md).
 
 Final numbers of the experiment series used for the paper, one section per
 question. Detailed learning curves, rollout curves and position plots are
-produced from the same runs by the plotting tools (not in this release).
+produced from the same runs by the plotting tools (`plotting/`).
 
 ## How to read these tables
 

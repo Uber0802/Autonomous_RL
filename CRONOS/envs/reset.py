@@ -15,21 +15,12 @@ class ResetStrategy:
         self.num_envs = num_envs
         self.device = device
         self.reset_unsuitable_count = 0
-        # Pluggable detector. Default `low_z` is the threshold-based rule
-        # (`obj_z < 0.7 | recep_z < 0.7`). `reset_unsuitable_envs` consults the
-        # detector via `per_actor_class()` and passes the resulting masks to
-        # the env's respawn path. The detector is the single source of truth
-        # for which envs/actors are unsuitable.
+        # The detector decides which envs / actors are unsuitable (default `low_z`).
         self.detector: UnsuitableDetector = get_detector(detector)
-        # HSR respawn scope. Three granularities:
-        #   "per_actor" — respawn only the specific actor (obj OR recep) that
-        #                 tripped the detector. Other actors of the same env
-        #                 stay where they were.
-        #   "per_env"   — respawn BOTH actors (obj + recep) of any env where
-        #                 either is flagged. Other envs untouched. DEFAULT —
-        #                 matches the natural "reset this env's task" semantic.
-        #   "all"       — respawn every actor of every env whenever any env
-        #                 trips. Visually uniform across the batch.
+        # HSR respawn scope:
+        #   per_actor  only the flagged actor
+        #   per_env    the object and the receptacle of every flagged env (default)
+        #   all        every env whenever any env is flagged
         if reset_scope not in VALID_RESET_SCOPES:
             raise ValueError(
                 f"reset_scope must be one of {VALID_RESET_SCOPES}, got {reset_scope!r}"
@@ -37,12 +28,7 @@ class ResetStrategy:
         self.reset_scope = reset_scope
 
     def get_unsuitable_envs(self):
-        """Identifies environments with objects in unsuitable positions (e.g., fallen).
-
-        Delegates to the registered detector. Returns a list of env indices
-        for backward compatibility with the API; convert to a bool mask
-        upstream if you need it in tensor form.
-        """
+        """Env indices whose task object or receptacle is in an unsuitable position."""
         mask = self.detector(self.env.unwrapped)
         env_indices = torch.nonzero(mask, as_tuple=False).squeeze()
         if env_indices.ndim == 0:
@@ -51,7 +37,6 @@ class ResetStrategy:
 
     def reset_robot(self):
         """Resets the robot to its initial pose without resetting the entire scene."""
-        # Logic from simpler_wrapper.py
         env_idx = torch.arange(0, self.num_envs, device=self.device)
         self.env.unwrapped._elapsed_steps[env_idx] = 0
         self.env.unwrapped._clear_sim_state()
@@ -73,15 +58,8 @@ class ResetStrategy:
         self.env.unwrapped.reset_grasp_stats()
 
     def reset_unsuitable_envs(self, respawn_ids=None):
-        """Respawns objects/receptacles in envs where the detector flagged
-        them as unsuitable (fallen, ejected from workspace, etc.).
-
-        M3 (HSR Bug 1): the previous implementation called
-        ``self.reset_robot()`` unconditionally before the respawn, which made
-        ``--reset-unsuitable --no-reset-robot`` silently behave like LSR+HSR.
-        Now this method does ONLY the object-side respawn; the train loop
-        decides independently whether to also reset the robot (matching
-        AutoRL's two-independent-if pattern in train_ms3_ppo.py:637-643).
+        """Respawn objects / receptacles in the envs the detector flagged (fallen,
+        out of the workspace). Object side only: the robot is reset separately.
 
         respawn_ids: optional per-env scene ids (`envs/rng_streams.scene_ids`)
         for the new poses; `None` keeps the global numpy draw.
@@ -98,21 +76,13 @@ class ResetStrategy:
             obj_mask = any_mask
             recep_mask = any_mask
 
-        # derive a `fully_reset_envs` mask from the
-        # scope. bridge_multi.reset_unsuitable_envs uses this to respawn
-        # EVERY actor (all N carrots + all M plates) of each flagged env —
-        # not just the task-relevant pair, which leaves non-task-relevant
-        # actors lingering wherever they fell. per_actor scope keeps the
-        # Single-actor path (obj_mask / recep_mask passed through).
-        # Reasons are preserved unchanged so the log line still explains *why*
-        # the trigger fired, regardless of how widely the reset is applied.
+        # per_env / all: every actor of a flagged env is respawned, not only the
+        # task's pair. per_actor passes the detector's masks through.
         fully_reset_envs = None
         if self.reset_scope == "per_env":
             env_bad = obj_mask | recep_mask
             fully_reset_envs = env_bad
-            # The full path covers every actor of these envs; null out the
-            # per-actor masks so bridge_multi doesn't double-set_pose the
-            # task-relevant carrot/plate.
+            # These envs are fully respawned; clear their per-actor masks.
             obj_mask = obj_mask & ~env_bad
             recep_mask = recep_mask & ~env_bad
         elif self.reset_scope == "all" and bool((obj_mask | recep_mask).any().item()):

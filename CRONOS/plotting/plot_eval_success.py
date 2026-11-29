@@ -1,30 +1,23 @@
 #!/usr/bin/env python3
-"""Success-curve aggregator + plotter — reads long-form `eval_success.csv` files.
+"""Eval success-rate curves across runs, from `eval_success.csv`.
 
-Input CSV schema (written by `main.py`'s `SuccessRecorder`):
+Input (written by training, `SuccessRecorder`):
 
     episode, total_steps, total_resets, eval_kind, group, task, scene, n_envs,
     success, grasp, obj_grasped
 
-Workflow
---------
-1. Edit `plot_config.json` to list run groups (label -> [csv_paths]).
-2. Run: `python plotting/plot_eval_success.py --config plotting/configs/plot_config.json`.
-3. Outputs land under `<out_dir>/`, all prefixed `<name>_` so configs can share
-   a directory (`out_dir` empty/absent = the config file's own directory):
-   - `<name>_aggregated.csv` (long-form mean + std per group, eval_kind, x_axis, x_value)
-   - `<name>_summary.csv` (final-value mean ± std per group × eval_kind)
-   - 4 main PNGs: `<name>_<eval_kind>_<x_axis>.png`
-   - 2 gap PNGs: `<name>_gap_<eval_kind>.png` (success vs grasp overlaid)
+    python plotting/plot_eval_success.py --config plotting/configs/plot_runs_example.json
 
-Adding a new run = append its `eval_success.csv` path to the right group's
-`csv_paths` list, then rerun. No code changes.
+A config lists groups of runs; each group is one curve, the mean ± std over
+its runs (seeds). A run given as a list is a resume chain. Outputs go to
+`<out_dir>/`, prefixed `<name>_` (`out_dir` empty = the config's directory):
 
-The figures are drawn to the parameters in `plotting/plot_common.py`, shared with
-`plotting/plot_rollout_success.py`: the two tools measure the same rate at
-different sampling points (eval rounds vs 80-step boundaries) and are read side
-by side, so they use one look, one x label vocabulary and one (0, 0) anchor
-rather than each inventing its own.
+    <name>_aggregated.csv             mean and std per group, eval_kind, x_axis, x_value
+    <name>_summary.csv                final-value mean ± std per group and eval_kind
+    <name>_<eval_kind>_<x_axis>.png   in-domain / out-of-domain × total_steps / total_resets
+    <name>_gap_<eval_kind>.png        success and grasp overlaid
+
+The figure style is shared with `plot_rollout_success.py` (`plot_common.py`).
 
 Requires: pandas, numpy, matplotlib.
 """
@@ -44,12 +37,12 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plot_common import (AXIS_LABEL_PT, CURVE_FIGSIZE,  # noqa: E402
+from plot_common import (CURVE_FIGSIZE,  # noqa: E402
                          HORIZON_RULE, NoData, annotate_horizon_rule,
                          gap_mask, metric_axis_label,
-                         default_colors, sample_step, starts_at_origin,
+                         add_output_args, group_colors, sample_step, starts_at_origin,
                          new_curve_figure, plot_group_curve, prepend_origin,
-                         read_table, resolve_out_dir, save_curve_figure,
+                         read_table, resolve_out_dir, save_figure,
                          style_curve_axes, warn)
 
 
@@ -71,6 +64,8 @@ class GroupSpec:
     #    "/path/to/T1280_run/glob/eval_success.csv"]
     csv_paths: List
     color: Optional[str] = None
+    # Groups sharing a `family` share one hue, light to dark (plot_common.group_colors).
+    family: Optional[str] = None
     # Optional: only keep these CRONOS groups (e.g. ["group_A", "group_B"]).
     # If None, all CRONOS groups in the CSV are aggregated together.
     cronos_group_filter: Optional[List[str]] = None
@@ -81,7 +76,7 @@ class GroupSpec:
 @dataclass
 class PlotConfig:
     out_dir: str
-    name: str = "v04"
+    name: str = "eval"
     groups: List[GroupSpec] = field(default_factory=list)
     end_steps: Optional[float] = None       # crop x-axis (total_steps)
     end_resets: Optional[float] = None      # crop x-axis (total_resets)
@@ -131,15 +126,8 @@ class PlotConfig:
 
 
 def _runs_to_csv_paths(entries: List) -> List:
-    """Map the shared `runs` key (glob dirs) onto this script's `csv_paths`.
-
-    `runs` is the format `plotting/plot_common.py` uses, and it points at a run's
-    `glob/` DIRECTORY rather than at one CSV inside it. A directory is the more
-    useful unit — it holds `eval_success.csv`, `rollout_success.csv` and
-    `segment_pose.csv` — so one config can drive this script and the two
-    per-segment plot tools. Here each run dir simply resolves to its
-    `eval_success.csv`; nesting (a resume chain) is preserved.
-    """
+    """Map the shared `runs` key (run glob dirs) onto `csv_paths`: each run dir
+    resolves to its `eval_success.csv`; a resume chain stays a list."""
     out = []
     for e in entries:
         if isinstance(e, str):
@@ -293,12 +281,12 @@ def _parse_caption(raw) -> Optional[Dict[str, object]]:
 def draw_caption(fig, ax, cfg: "PlotConfig") -> None:
     """The config's caption, centred on the plot box, placed outside
     everything already drawn on that side (tick labels, axis title, a legend
-    parked above the box) so it never overlaps them. `save_curve_figure`
+    parked above the box) so it never overlaps them. `save_figure`
     saves with bbox_inches="tight", which grows the image to include it."""
     cap = cfg.caption
     if not cap:
         return
-    # Settle the layout first (save_curve_figure re-runs the same one), so
+    # Settle the layout first (save_figure re-runs the same one), so
     # the box does not move after the caption is placed against it.
     fig.tight_layout()
     fig.canvas.draw()
@@ -336,9 +324,7 @@ def load_config(path: str) -> PlotConfig:
     raw = json.loads(Path(path).read_text())
     groups = []
     for g in raw.get("groups", []):
-        # `runs` (glob dirs, shared with the per-segment tools) or the original
-        # `csv_paths` (direct eval_success.csv paths). Both accepted so a single
-        # config file drives every plot tool; `runs` is the preferred spelling.
+        # `runs` (glob dirs) or `csv_paths` (eval_success.csv paths).
         if "runs" in g and "csv_paths" in g:
             raise ValueError(
                 f"group '{g.get('label')}' sets both `runs` and `csv_paths`; "
@@ -351,12 +337,13 @@ def load_config(path: str) -> PlotConfig:
             label=g["label"],
             csv_paths=csv_paths,
             color=g.get("color"),
+            family=g.get("family"),
             cronos_group_filter=g.get("cronos_group_filter"),
             task_filter=g.get("task_filter"),
         ))
     cfg = PlotConfig(
         out_dir=raw.get("out_dir") or "",
-        name=raw.get("name", "v04"),
+        name=raw.get("name") or Path(path).stem,
         groups=groups,
         end_steps=raw.get("end_steps"),
         end_resets=raw.get("end_resets"),
@@ -390,16 +377,9 @@ def load_config(path: str) -> PlotConfig:
 def load_run_csv(csv_path: str,
                  cronos_group_filter: Optional[List[str]] = None,
                  task_filter: Optional[List[str]] = None) -> pd.DataFrame:
-    """Load one eval_success.csv and apply optional filters.
-
-    Returns a long-form DataFrame with the original columns.
-
-    Every "there is nothing here" case — absent, zero bytes, header-only, or an
-    older file without a column — raises `NoData`, which `aggregate_all` catches
-    per group: one such run is named on stderr and skipped rather than costing
-    every other group its figure. Only a config that yields NO group at all is
-    fatal, because that is a configuration error rather than a missing file.
-    """
+    """Load one eval_success.csv and apply optional filters. Raises `NoData` when
+    the file is absent, empty or lacks a column; `aggregate_all` catches it per
+    group."""
     df = read_table(csv_path, what="eval_success.csv",
                     required_cols=("episode", "total_steps", "total_resets",
                                    "eval_kind", "group", "task", "success",
@@ -516,17 +496,11 @@ def interpolate_runs_to_grid(series_list: List[pd.DataFrame], x_axis: str,
     Returns (x_grid, stacked) where stacked has shape (N_runs, n_points).
     Runs that are entirely empty are dropped.
 
-    A grid point a run did not measure is NaN in that run's row, never a
-    value bridged from its neighbours: before its first eval when its
-    beginning is missing (only a run that starts at its first eval round is
-    anchored at (0, 0)), and inside any hole `gap_mask` finds — judged against
-    each leg's own eval interval. Both are judged on `total_steps` (`_ref_x`),
-    the axis evals are scheduled on: resets per eval round are not constant
-    (HSR-only's grow 9 -> 27 -> 105 -> ... per round), so a normal round on
-    the reset axis would read as a hole and the curve would break. Callers
-    average with nan-aware reductions, so such a point is
-    the mean of the runs that have it, and NaN (a break in the line) when none
-    do.
+    A grid point a run did not measure is NaN in that run's row, never a value
+    bridged from its neighbours: before its first eval when its beginning is
+    missing, and inside any hole `gap_mask` finds. Holes are judged on
+    `total_steps` (`_ref_x`), the axis evals are scheduled on, since resets per
+    eval round are not constant. Callers average with nan-aware reductions.
     """
     usable = [s for s in series_list if not s.empty]
     if not usable:
@@ -727,9 +701,9 @@ def aggregate_all(cfg: PlotConfig) -> Tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def _group_color(cfg: PlotConfig, index: int, palette) -> object:
-    """A group's colour: its own `color` if the config set one, else the shared
-    palette `plot_rollout_success.py` also draws from."""
-    return cfg.groups[index].color or palette[index]
+    """The colour of group `index`: `palette` is `group_colors(cfg.groups)`,
+    the map every plot tool draws from."""
+    return palette[cfg.groups[index].label]
 
 
 def plot_main_panel(long_df: pd.DataFrame, eval_kind: str, x_axis: str,
@@ -741,13 +715,11 @@ def plot_main_panel(long_df: pd.DataFrame, eval_kind: str, x_axis: str,
                   (long_df["x_axis"] == x_axis) &
                   (long_df["metric"] == "success")]
     if sub.empty:
-        # Returning False rather than writing an empty axes: a blank panel reads
-        # as "every group scored zero", and `main` used to announce it as
-        # written even though no file was ever saved.
+        # No figure rather than an empty axes, which would read as "every group scored zero".
         warn(f"{eval_kind} / {x_axis}: no group has success rows — no figure")
         return False
     fig, ax = new_curve_figure(cfg.figsize)
-    palette = default_colors(len(cfg.groups))
+    palette = group_colors(cfg.groups)
     x_max = 0.0
     for i, spec in enumerate(cfg.groups):
         g_sub = sub[sub["group"] == spec.label].sort_values("x_value")
@@ -779,7 +751,7 @@ def plot_main_panel(long_df: pd.DataFrame, eval_kind: str, x_axis: str,
     # No title / suptitle: eval_kind and x_axis are already in the filename, and
     # the smoothing window and band meaning are settings rather than findings.
     draw_caption(fig, ax, cfg)
-    save_curve_figure(fig, out_path)
+    save_figure(fig, out_path)
     return y_shown
 
 
@@ -793,7 +765,7 @@ def plot_gap_panel(long_df: pd.DataFrame, eval_kind: str,
         warn(f"gap / {eval_kind}: no group has rows on total_steps — no figure")
         return False
     fig, ax = new_curve_figure(cfg.figsize)
-    palette = default_colors(len(cfg.groups))
+    palette = group_colors(cfg.groups)
     x_max = 0.0
     for i, spec in enumerate(cfg.groups):
         color = _group_color(cfg, i, palette)
@@ -813,11 +785,11 @@ def plot_gap_panel(long_df: pd.DataFrame, eval_kind: str,
             x_max = max(x_max, float(x.max()) if len(x) else 0.0)
     draw_horizon_lines(ax, cfg, "total_steps")
     legend_kw, legend_reverse = legend_options(cfg, "total_steps")
-    style_curve_axes(ax, x_axis="total_steps", y_label="success / grasp rate",
+    style_curve_axes(ax, x_axis="total_steps", y_label="Success / grasp rate",
                      legend_kw=legend_kw, legend_reverse=legend_reverse,
                      x_max=x_max, **axis_options(cfg))
     draw_caption(fig, ax, cfg)
-    save_curve_figure(fig, out_path)
+    save_figure(fig, out_path)
     return True
 
 
@@ -826,16 +798,32 @@ def plot_gap_panel(long_df: pd.DataFrame, eval_kind: str,
 # ---------------------------------------------------------------------------
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--config", required=True, help="Path to plot config JSON")
-    args = ap.parse_args()
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser("plot_eval_success",
+                                 description=__doc__.strip().splitlines()[0])
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--config", help="JSON describing several groups of runs "
+                                      "(see plotting/plot_common.py); one curve per group")
+    src.add_argument("--run-dir", help="one training run's glob dir, holding eval_success.csv")
+    add_output_args(ap)
+    args = ap.parse_args(argv)
 
-    cfg = load_config(args.config)
-    out_dir = resolve_out_dir(cfg.out_dir, args.config)
+    if args.config:
+        cfg = load_config(args.config)
+        out_dir = resolve_out_dir(cfg.out_dir, args.config)
+    else:
+        run_dir = Path(args.run_dir)
+        cfg = PlotConfig(out_dir=str(run_dir), name="eval",
+                         groups=[GroupSpec(label=run_dir.parent.name or "run",
+                                           csv_paths=[str(run_dir / "eval_success.csv")])])
+        out_dir = run_dir.resolve()
+    if args.out_dir:
+        out_dir = Path(args.out_dir).expanduser().resolve()
+    if args.name:
+        cfg.name = args.name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[plot] config={args.config}")
+    print(f"[plot] config={args.config or args.run_dir}")
     print(f"[plot] out_dir={out_dir}")
     for spec in cfg.groups:
         # Each entry in csv_paths may be a string (1 CSV) or list (chain).

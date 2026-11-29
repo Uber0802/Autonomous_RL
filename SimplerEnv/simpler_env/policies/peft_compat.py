@@ -3,17 +3,15 @@
 CRONOS ships two package stacks (see `CRONOS/setup.sh`, and `README.md`
 §"Checkpoint portability across envs"):
 
-- `tf447` — transformers 4.47 / **peft 0.14.0** (`cronos_tf447_cu121/cu128`,
-  historically `cronos_envV0.4` / `CE_SpVLA`). Serves both VLA pillars.
-- `tf440` — transformers 4.40.1 / **peft 0.11.1** (`cronos_tf440_cu121/cu128`,
-  historically `CE_opVLA`). OpenVLA only, and the only stack that reproduces
-  the V0.1 baseline bit-for-bit.
+- `tf447` — transformers 4.47 / **peft 0.14.0** (`cronos_tf447_cu121/cu128`).
+  Serves both VLAs.
+- `tf440` — transformers 4.40.1 / **peft 0.11.1** (`cronos_tf440_cu121/cu128`).
+  OpenVLA only.
 
-The split is not a preference: OpenVLA's model code pins `transformers<4.43`,
-peft 0.14 needs `transformers>=4.43` (it imports `EncoderDecoderCache`), and
-peft 0.11.1 is the newest release that works against transformers 4.40.1. So no
-single pin set satisfies both, and **no amount of version juggling fixes this** —
-it has to be handled where the checkpoint is read.
+OpenVLA's model code pins `transformers<4.43`, peft 0.14 needs
+`transformers>=4.43` (it imports `EncoderDecoderCache`), and peft 0.11.1 is the
+newest release that works against transformers 4.40.1. No single pin set
+satisfies both, so the difference is handled where the checkpoint is read.
 
 The failure it causes
 ---------------------
@@ -27,8 +25,8 @@ has no field for, so an adapter serialized by peft 0.14 and loaded under peft
 peft 0.14 added three `LoraConfig` fields that 0.11.1 does not know:
 `eva_config`, `exclude_modules`, `lora_bias`. Every adapter saved by a `tf447`
 env therefore carries all three, and every one of those checkpoints is
-unreadable in a `tf440` env — even though the LoRA weights themselves are
-byte-identical in format and load fine.
+unreadable in a `tf440` env — even though the LoRA weights themselves have
+the same format and load fine.
 
 Why dropping the keys is safe
 -----------------------------
@@ -49,8 +47,7 @@ Direction and scope
 Only `tf447 → tf440` (new writer, old reader) needs repair. The reverse is a
 no-op: a `tf440`-written config has no keys peft 0.14 lacks, so nothing is
 filtered and `LoraConfig` fills the new fields from its own defaults. Both
-pillars therefore route through `load_peft_adapter` unconditionally — it is the
-identity transform in the stack that does not need it.
+policies therefore route through `load_peft_adapter` unconditionally.
 
 Not covered here: the LoRA *weights* (`adapter_model.safetensors` — same layout
 in both peft releases) and `training_state.pt` (a torch pickle; its cross-torch
