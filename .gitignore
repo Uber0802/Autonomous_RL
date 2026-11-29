@@ -1,0 +1,67 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual envs
+venv/
+env/
+.venv/
+# `env/` above would also hide this tracked source directory.
+!SimplerEnv/simpler_env/env/
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# CRONOS runtime artifacts
+CRONOS/cronos_mmap_*/
+CRONOS/wandb/
+CRONOS/*/wandb/
+CRONOS/CRONOS-*/
+reports/
+
+# Logs
+*.log
+*.out
+*.tmp
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model weights
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.ckpt
+
+# Datasets / large assets
+*.hdf5
+*.h5
+*.npz
+
+# Videos
+*.mp4
+*.avi
+
+# Submodule artifacts
+openvla/wandb/
+SimplerEnv/wandb/
+ManiSkill/data/
+
+# Local notes and scratch
+CRONOS/doc/
+CRONOS/history/

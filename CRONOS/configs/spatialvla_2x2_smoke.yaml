@@ -1,0 +1,38 @@
+# SpatialVLA 2x2 smoke-test config: the scene of configs/spatialvla_2x2_train.yaml
+# with num_envs=8, to check the training loop end to end in one episode.
+#
+# Command:
+#   python main.py --config-path configs/spatialvla_2x2_smoke.yaml \
+#     --seed 0 \
+#     --reset-mode per_episode --episode-len 80 --ppo-update-len 80 \
+#     --task-len 80 --segment-len 80 \
+#     --max-episodes 1 \
+#     --buffer-minibatch 4 --alg-gradient-accum 1 \
+#     --no-record-video --no-wandb \
+#     --name spatialvla_smoke
+
+cronos_version: V1.0
+policy: spatialvla
+vla_path: IPEC-COMMUNITY/spatialvla-4b-224-sft-bridge
+vla_unnorm_key: bridge_orig/1.0.0
+vla_lr: 1.0e-4
+vla_vhlr: 3.0e-3
+
+task_order: sequential
+fan_out: true
+
+groups:
+  - name: "default"
+    num_envs: 8                      # 2 envs per task
+    obj: [7, 2]
+    recep: [1, 2]
+    task_sequence:
+      - "put obj1 on recep1"
+      - "put obj1 on recep2"
+      - "put obj2 on recep1"
+      - "put obj2 on recep2"
+    eval_tasks:
+      - "put obj1 on recep1"
+      - "put obj1 on recep2"
+      - "put obj2 on recep1"
+      - "put obj2 on recep2"

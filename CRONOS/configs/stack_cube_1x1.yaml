@@ -1,0 +1,45 @@
+# StackCubeBridge-v1: two cubes, one scene (fixed background), two tasks.
+#
+# Needs ENV_ID=StackCubeBridge-v1 (scripts/train.sh) / --env-id StackCubeBridge-v1
+# (main.py). With that env, `obj` / `recep` are 1-based cube colours
+# (envs/stack_cube.py CUBE_NAMES):
+#   1 green  2 yellow  3 red  4 blue  5 orange  6 purple
+# The env holds len(obj) + len(recep) = 2 cubes.
+#
+# Tasks: green on yellow and the reverse. The internal ids are
+# "put green on yellow" / "put yellow on green" ("put recep1 on obj1" is
+# legal: either cube can be the source); the VLA sees "stack the green block
+# on the yellow block" / "stack the yellow block on the green block"
+# (SimplerEnv StackGreenCubeOnYellowCube wording). With fan_out the 64 envs
+# split 32 / 32 between the two tasks, alternating every segment.
+#
+# background: 0 = more_table 001_table_simpler (the SIMPLER Bridge table),
+# fixed for training and for every eval.
+#
+# Reward / success: the existing RewardShaper (grasp 0.1 + consecutive grasp
+# 0.1 + success-while-ever-grasped 1.0, potential diff). `success` = the task's
+# source cube on its target with contact (SimplerEnv definition), may still
+# be held.
+#
+# Initial poses: training / in-domain eval on the 6x6 grid ±(0.075, 0.075) m;
+# the out-of-domain eval (obj_set rand_ood) on the same grid stretched to
+# ±(0.11, 0.15) m — no xy point shared with in-domain.
+#
+# Reset modes: normal only (EER on or off). HSR and LSR are rejected at startup.
+
+cronos_version: V1.0
+task_order: sequential
+fan_out: true
+
+groups:
+  - name: "stack_green_yellow"
+    num_envs: 64
+    obj: [1]                 # green cube
+    recep: [2]               # yellow cube
+    background: 0
+    task_sequence:
+      - "put obj1 on recep1"   # green on yellow
+      - "put recep1 on obj1"   # yellow on green
+    eval_tasks:
+      - "put obj1 on recep1"
+      - "put recep1 on obj1"

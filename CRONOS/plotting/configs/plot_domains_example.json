@@ -1,0 +1,48 @@
+{
+  "_comment": [
+    "Example config for `python plotting/plot.py domains --config <this file>`.",
+    "",
+    "`runs` point at a standalone eval's glob dir (eval_per_trial.csv). A group",
+    "is one row / bar colour; each entry of its `runs` is one series (an eval",
+    "seed, or one checkpoint's eval) and the reported value is the mean ± std",
+    "over the series. An entry that is a list is a set of round shards of one",
+    "eval.",
+    "",
+    "domains:       which domains, in this order (default: every one found)",
+    "domain_labels: display names",
+    "metric:        success | success_chained | grasp | obj_grasped",
+    "",
+    "`out_dir` empty = next to this file. Keys starting with '_' are ignored."
+  ],
+  "out_dir": "",
+  "name": "stack_cube",
+  "metric": "success",
+  "domains": [
+    "in_domain",
+    "out_of_domain",
+    "close",
+    "stacked"
+  ],
+  "domain_labels": {
+    "in_domain": "ID",
+    "out_of_domain": "OOD",
+    "close": "Close",
+    "stacked": "Stacked"
+  },
+  "groups": [
+    {
+      "label": "T=80",
+      "runs": [
+        "/path/to/runs/T80-evalseed0/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob",
+        "/path/to/runs/T80-evalseed1/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob"
+      ]
+    },
+    {
+      "label": "T=320",
+      "runs": [
+        "/path/to/runs/T320-evalseed0/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob",
+        "/path/to/runs/T320-evalseed1/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob"
+      ]
+    }
+  ]
+}

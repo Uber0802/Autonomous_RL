@@ -1,0 +1,38 @@
+{
+  "_comment": [
+    "Example config for the figures that read a training run:",
+    "  python plotting/plot.py eval-success    --config <this file>   eval_success.csv",
+    "  python plotting/plot.py rollout-success --config <this file>   rollout_success.csv",
+    "  python plotting/plot.py positions       --config <this file>   segment_pose.csv",
+    "",
+    "A group is one condition: one curve, or one set of position figures.",
+    "Each entry of its `runs` is one series (typically a seed) and points at a",
+    "run's glob dir, <RUN_OUT_DIR>/wandb/run-<ts>-<id>/glob. An entry that is a",
+    "list is a resume chain: those runs are stitched into one continuous series.",
+    "",
+    "`out_dir` empty = next to this file. Tool options (the snake_case form of a",
+    "CLI flag) may be set here; the command line wins. Keys starting with '_'",
+    "are ignored."
+  ],
+  "out_dir": "",
+  "name": "reset_interval",
+  "groups": [
+    {
+      "label": "T=80",
+      "runs": [
+        "/path/to/runs/T80-seed0/wandb/run-<ts>-<id>/glob",
+        "/path/to/runs/T80-seed1/wandb/run-<ts>-<id>/glob"
+      ]
+    },
+    {
+      "label": "T=320",
+      "runs": [
+        [
+          "/path/to/runs/T320-seed0/wandb/run-<ts>-<id>/glob",
+          "/path/to/runs/T320-seed0-resumed/wandb/run-<ts>-<id>/glob"
+        ],
+        "/path/to/runs/T320-seed1/wandb/run-<ts>-<id>/glob"
+      ]
+    }
+  ]
+}

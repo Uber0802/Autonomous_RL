@@ -1,0 +1,49 @@
+{
+  "_comment": [
+    "Example config for `python plotting/plot.py sequence --config <this file>`.",
+    "",
+    "`runs` point at a standalone eval's glob dir, the one holding",
+    "eval_per_trial.csv. scripts/eval.sh puts it next to the checkpoint's run:",
+    "  <RUN_OUT_DIR>/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob",
+    "",
+    "A group is one bar colour and each entry of its `runs` one series (the",
+    "eval of one seed's checkpoint). An entry that is a list is a set of round",
+    "shards of one eval (--eval-rounds 0-2 and 3-5 on two GPUs).",
+    "",
+    "metric:   success | success_chained | grasp | obj_grasped, one or a list",
+    "seq_kind: each | pooled | seen | unseen",
+    "color / family: a group's own colour, or a family whose members share one",
+    "          hue, light to dark (see plotting/README.md)",
+    "cluster_by: position | group (*_by_group figures: groups on the x axis) | both",
+    "",
+    "`out_dir` empty = next to this file. Keys starting with '_' are ignored."
+  ],
+  "out_dir": "",
+  "name": "seq_eval",
+  "metric": [
+    "success",
+    "success_chained"
+  ],
+  "seq_kind": "each",
+  "groups": [
+    {
+      "label": "SpatialVLA T=80",
+      "family": "SpatialVLA",
+      "runs": [
+        "/path/to/runs/T80-seed0/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob",
+        "/path/to/runs/T80-seed1/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob"
+      ]
+    },
+    {
+      "label": "SpatialVLA T=320",
+      "family": "SpatialVLA",
+      "runs": [
+        [
+          "/path/to/eval/T320-seed0/rounds0-2/glob",
+          "/path/to/eval/T320-seed0/rounds3-5/glob"
+        ],
+        "/path/to/runs/T320-seed1/wandb/run-<ts>-<id>/eval/wandb/offline-run-<ts>-<id>/glob"
+      ]
+    }
+  ]
+}
