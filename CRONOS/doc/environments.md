@@ -28,6 +28,15 @@ Both variants pin `torch==2.7.0+cu128` (the lowest stable cu128 build with sm_12
 
 *Reproducibility note:* PTX is JIT-compiled on first CUDA op on a new arch, so SASS may differ slightly between a Blackwell run and a Hopper run even within the same env. Training curves on Blackwell are *statistically* equivalent to Hopper, not bit-exact.
 
+## SpatialVLA-only install
+
+`setup.sh spatialvla [blackwell]` installs the `tf447` stack without the OpenVLA
+package (and without its `dlimp` dependency). It is the `all` install minus one
+backbone, so it shares the `tf447` env names and adds no fifth environment. On a
+48 GB card it is the only use of the `tf447` stack, since OpenVLA-7B PPO does not
+fit there. `train.sh` needs its `spatialvla` argument in such an env; the
+default, `openvla`, fails on the missing `prismatic` module.
+
 ## Lightweight OpenVLA-only env (Ada)
 
 For Ada-class GPUs (L40S, RTX 6000 Ada, A6000 — 48 GB), the dual-VLA stack's ~55 GB OpenVLA-7B PPO peak does **not** fit. The lightweight `openvla_v01` mode pins the lightweight stack (`transformers==4.40.1` + `peft==0.11.1` + `tokenizers==0.19.1`) and — on `cu121` — pins `torch==2.2.0` to match V0.1 exactly. OpenVLA-7B PPO peak stays at ~40 GB, fitting one PPO on a 48 GB Ada with headroom.

@@ -31,8 +31,8 @@ import tarfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# Files the public repository already holds (the project page), which the
-# README may link to although this branch does not track them.
+# Files the public repository holds although this branch does not track them,
+# which the README may link to.
 PUBLIC_REPO_FILES = {"Teaser.png"}
 # Where our own text lives; upstream code under the other directories is not scanned.
 SCAN_ROOTS = ("README.md", ".gitignore", "CRONOS", "SimplerEnv/simpler_env/policies")

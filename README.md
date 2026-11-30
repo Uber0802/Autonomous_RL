@@ -41,7 +41,7 @@ cd <repo-directory>
 
 ### 2. Create the conda environment
 
-One env per (LM stack, torch channel), named `cronos_<lm-stack>_<torch-channel>`:
+An env is named after its stack, `cronos_<lm-stack>_<torch-channel>`:
 `tf447` = transformers 4.47 / peft 0.14 (both VLAs), `tf440` = transformers 4.40.1 /
 peft 0.11.1 (OpenVLA only); `cu121` = Ampere / Ada / Hopper, `cu128` = Blackwell.
 
@@ -49,12 +49,20 @@ peft 0.11.1 (OpenVLA only); `cu121` = Ampere / Ada / Hopper, `cu128` = Blackwell
 |---|---|---|---|---|---|
 | `cronos_tf447_cu121` | `all` | torch 2.5.1+cu121, transformers 4.47.0, peft 0.14.0 | OpenVLA + SpatialVLA | Ampere / Ada / Hopper | ~55 GB |
 | `cronos_tf447_cu128` | `all blackwell` | torch 2.7.0+cu128, transformers 4.47.0, peft 0.14.0 | OpenVLA + SpatialVLA | Blackwell | ~55 GB |
+| `cronos_tf447_cu121` | `spatialvla` | torch 2.5.1+cu121, transformers 4.47.0, peft 0.14.0 | SpatialVLA only | Ampere / Ada / Hopper | — |
+| `cronos_tf447_cu128` | `spatialvla blackwell` | torch 2.7.0+cu128, transformers 4.47.0, peft 0.14.0 | SpatialVLA only | Blackwell | — |
 | `cronos_tf440_cu121` | `openvla_v01` | torch 2.2.0+cu121, transformers 4.40.1, peft 0.11.1 | OpenVLA only | Ampere / Ada / Hopper | ~40 GB |
 | `cronos_tf440_cu128` | `openvla_v01 blackwell` | torch 2.7.0+cu128, transformers 4.40.1, peft 0.11.1 | OpenVLA only | Blackwell | ~45 GB |
 
 The `tf440` envs exist because OpenVLA-7B PPO does not fit a 48 GB card on the
-`tf447` stack. Memory figures are approximate; measure on your hardware with
-`tools/bench_rollout.py`. Run every arm of a comparison in the same env.
+`tf447` stack; on such a card the `tf447` stack is for SpatialVLA only. Memory
+figures are approximate; measure on your hardware with `tools/bench_rollout.py`.
+Run every arm of a comparison in the same env.
+
+`spatialvla` is the `all` install without the OpenVLA package, which is why the
+two share an env name. In a SpatialVLA-only env, give `train.sh` the `spatialvla`
+argument (its default is `openvla`); evaluation reads the policy from the
+checkpoint.
 
 ```bash
 conda create -n cronos_tf447_cu121 -y python=3.10
@@ -71,16 +79,17 @@ cd CRONOS
 #   [gpu]:    default | blackwell                          (default: default)
 bash setup.sh all                       # cronos_tf447_cu121: both VLAs
 bash setup.sh all blackwell             # cronos_tf447_cu128: both VLAs, Blackwell
+bash setup.sh spatialvla                # cronos_tf447_cu121: SpatialVLA only
+bash setup.sh spatialvla blackwell      # cronos_tf447_cu128: SpatialVLA only, Blackwell
 bash setup.sh openvla_v01               # cronos_tf440_cu121: OpenVLA only
 bash setup.sh openvla_v01 blackwell     # cronos_tf440_cu128: OpenVLA only, Blackwell
 
 bash setup.sh openvla                   # tf447 stack with OpenVLA only
-bash setup.sh spatialvla blackwell      # tf447 stack with SpatialVLA only, Blackwell
 ```
 
 `setup.sh` installs the dependencies and the sibling packages (`ManiSkill`,
-`SimplerEnv`, `openvla`, `SpatialVLA`) in editable mode, then verifies the
-install. If the Vulkan driver is missing on Ubuntu 22.04 (SAPIEN warns about a
+`SimplerEnv`, and `openvla` / `SpatialVLA` for the chosen policies) in editable
+mode, then verifies the install. If the Vulkan driver is missing on Ubuntu 22.04 (SAPIEN warns about a
 missing ICD file at startup): `sudo apt-get install -y libglvnd-dev`.
 
 ### 4. Checkpoints across envs

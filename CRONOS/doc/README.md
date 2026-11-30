@@ -37,8 +37,9 @@ same commit.
 
 ## Repository layout: what is and is not released
 
-The public repository is <https://github.com/EmbodiedAI-NTU/CRONOS> (code on top
-of the project page). This branch, `code_refactoring`, is the full internal
+The public repository is <https://github.com/EmbodiedAI-NTU/CRONOS> (the code;
+the project page is served from <https://embodiedai-ntu.github.io/cronos/>). This
+branch, `code_refactoring`, is the full internal
 tree; the public tree is this one minus the internal-only paths, with the public
 `.gitignore` and a header on the README.
 

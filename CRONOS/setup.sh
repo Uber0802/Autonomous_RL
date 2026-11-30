@@ -36,6 +36,10 @@
 #       conda activate cronos_tf447_cu128
 #       cd CRONOS && bash setup.sh all blackwell
 #
+#   SpatialVLA only — the same two envs without the OpenVLA package:
+#       cd CRONOS && bash setup.sh spatialvla              # cronos_tf447_cu121
+#       cd CRONOS && bash setup.sh spatialvla blackwell    # cronos_tf447_cu128
+#
 #   cronos_tf440_cu121 — OpenVLA only, Ampere/Ada/Hopper:
 #       conda create -n cronos_tf440_cu121 python=3.10 -y
 #       conda activate cronos_tf440_cu121
@@ -203,7 +207,9 @@ fi
 
 # 5. Post-install sanity check.
 echo "[setup.sh] Verifying core imports …"
-python - <<'PY'
+INSTALL_OPENVLA=$INSTALL_OPENVLA INSTALL_SPATIALVLA=$INSTALL_SPATIALVLA python - <<'PY'
+import importlib
+import os
 import sys
 
 print(f"  python      {sys.version.split()[0]}")
@@ -219,16 +225,20 @@ print(f"  tfds        {_tfds.__version__}  (protobuf import path OK)")
 
 import simpler_env
 print(f"  simpler_env {simpler_env.__path__[0]}")
-from simpler_env.policies.openvla.openvla_train import OpenVLAPolicy
-assert hasattr(OpenVLAPolicy, "act_token_len"), \
-    "OpenVLAPolicy has no act_token_len — simpler_env is not the copy shipped in this repository"
-print(f"  OpenVLA     act_token_len={OpenVLAPolicy.act_token_len}")
 
-# SpatialVLA check only when it was installed.
-import importlib
-if importlib.util.find_spec("spatialvla") is not None:
-    from simpler_env.policies.spatialvla.spatialvla_train import SpatialVLAPolicy
-    print(f"  SpatialVLA  act_token_len={SpatialVLAPolicy.act_token_len}")
+
+def check_adapter(label, module, name):
+    policy = getattr(importlib.import_module(module), name)
+    assert hasattr(policy, "act_token_len"), \
+        f"{name} has no act_token_len — simpler_env is not the copy shipped in this repository"
+    print(f"  {label:<11} act_token_len={policy.act_token_len}")
+
+
+# An adapter imports its backbone, so only the installed ones are checked.
+if os.environ["INSTALL_OPENVLA"] == "1":
+    check_adapter("OpenVLA", "simpler_env.policies.openvla.openvla_train", "OpenVLAPolicy")
+if os.environ["INSTALL_SPATIALVLA"] == "1":
+    check_adapter("SpatialVLA", "simpler_env.policies.spatialvla.spatialvla_train", "SpatialVLAPolicy")
 
 print("[setup.sh] All core imports OK.")
 PY

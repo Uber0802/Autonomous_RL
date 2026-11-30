@@ -1,8 +1,10 @@
 # Producing the public tree
 
-The public repository is <https://github.com/EmbodiedAI-NTU/CRONOS>: the project
-page (`index.html`, `.nojekyll`, `Teaser.png`, `cronos_viz/`, `figures/`) plus the
-code. The code is exported from the `code_refactoring` branch of the internal
+The public repository is <https://github.com/EmbodiedAI-NTU/CRONOS>: the code,
+next to three files this branch does not track (`Teaser.png`, the README's
+teaser, and `index.html` / `.nojekyll`). The project page and its media are
+served from <https://embodiedai-ntu.github.io/cronos/>, not from this repository.
+The code is exported from the `code_refactoring` branch of the internal
 repository; nothing is edited by hand on the public side.
 
 | File | Role |
@@ -19,7 +21,7 @@ repository; nothing is edited by hand on the public side.
 cd CRONOS
 python history/public_release/export_public.py /tmp/cronos_public
 
-# 2. replace the code in a clone of the public repository; the page files stay
+# 2. replace the code in a clone of the public repository; its three other files stay
 git clone https://github.com/EmbodiedAI-NTU/CRONOS.git /tmp/cronos_repo
 cd /tmp/cronos_repo
 git rm -r -q --ignore-unmatch CRONOS ManiSkill SimplerEnv SpatialVLA openvla .gitignore README.md

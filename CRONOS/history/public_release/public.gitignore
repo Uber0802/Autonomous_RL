@@ -53,10 +53,9 @@ reports/
 *.h5
 *.npz
 
-# Videos (the project page's clips are tracked)
+# Videos
 *.mp4
 *.avi
-!cronos_viz/*.mp4
 
 # Submodule artifacts
 openvla/wandb/
